@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { ChatSession, ChatMessage, loadChatMessages, pushChatMessage, getLatestCharacterStateValues } from "@/lib/chat-storage";
 import { getStatusRegionConfig, isCustomStatusRegionActive } from "@/lib/chat-status-region";
 import type { StateValue } from "@/lib/chat-storage";
@@ -698,7 +699,7 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     // ── Render ──────────────────────────────────────
 
     if (minimized) {
-        return (
+        const miniWindow = (
             <button
                 type="button"
                 className="call-mini-window"
@@ -733,6 +734,10 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 )}
             </button>
         );
+        // 小窗必须 portal 到 body（坑 10）：它渲染在聊天室内部，而聊天室在你切走时是
+        // display:none，不 portal 的话小窗会跟着聊天界面一起「消失」。
+        if (typeof document === "undefined") return null;
+        return createPortal(miniWindow, document.body);
     }
 
     return (

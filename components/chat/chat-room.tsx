@@ -6772,7 +6772,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     initiator={callInitiator}
                     minimized={callMinimized}
                     onMinimize={() => setCallMinimized(true)}
-                    onRestore={() => setCallMinimized(false)}
+                    onRestore={() => {
+                        setCallMinimized(false);
+                        // 点小窗恢复全屏：聊天 App 可能已切走，通知桌面壳把它重新打开（坑 10 配套）
+                        window.dispatchEvent(new CustomEvent("phone-open-chat", { detail: { sessionId: session.id } }));
+                    }}
                     onEnd={() => returnFromCall(() => setShowVoiceCall(false))}
                 />
             )}
@@ -6783,7 +6787,11 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     initiator={callInitiator}
                     minimized={callMinimized}
                     onMinimize={() => setCallMinimized(true)}
-                    onRestore={() => setCallMinimized(false)}
+                    onRestore={() => {
+                        setCallMinimized(false);
+                        // 点小窗恢复全屏：聊天 App 可能已切走，通知桌面壳把它重新打开（坑 10 配套）
+                        window.dispatchEvent(new CustomEvent("phone-open-chat", { detail: { sessionId: session.id } }));
+                    }}
                     onEnd={() => returnFromCall(() => setShowVideoCall(false))}
                 />
             )}

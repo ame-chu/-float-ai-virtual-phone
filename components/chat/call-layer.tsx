@@ -1,47 +1,29 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
-
-import {
-    getActiveCall,
-    getActiveCallServerSnapshot,
-    subscribeActiveCall,
-} from "@/lib/call-session-store";
+import { useEffect } from "react";
 
 /**
- * 常驻通话层 —— 由 desktop-shell 在桌面壳里渲染，不随聊天页卸载。
+ * 常驻通话层的辅助接线（挂在桌面壳里，随桌面壳常驻）。
  *
- * 当前是【探针阶段】（docs/call-feature-porting-guide.md §六 第 1 步）：
- * 只验证两件事——
- *   1. 改动模块加载图（desktop-shell 多 import 一层）不会引发 TDZ 白屏（坑 6）；
- *   2. useSyncExternalStore 的三件套接对了（缺第三个参数 SSR 直接报错，快照不稳会无限重渲染，坑 9）。
+ * 当前职责很小但必要：接住「点通话小窗要回全屏」的请求。
+ * 通话小窗本身由通话屏 portal 到 document.body 渲染（坑 10），
+ * 它被点击时只能通知到一个页面级事件；真正把聊天 App 重新打开、
+ * 定位到那条会话，必须由常驻在桌面壳这一层的人来做。
  *
- * 所以这里【刻意不 import 三个通话屏】：一旦通话屏被拉进 desktop-shell 的模块图，
- * 风险面就从「状态模块」扩大到「整个通话实现」，探针就失去隔离意义了。
- * 通话屏渲染、小窗、原生浮窗接线在下一步接进来——那时通话屏才会拿到
- * minimized / onMinimize / onRestore 三个 props。
- *
- * 现阶段 startCall() 还没有任何调用方，所以本组件恒渲染 null，行为零变化。
+ * 注意：本组件【刻意不 import 三个通话屏】。通话屏仍然由聊天室按原有 5 个 state
+ * 渲染（行为与之前完全一致），把通话屏拉进来会在桌面壳的模块图里多引一层，
+ * 无谓增大 TDZ（坑 6）与首屏负担。
  */
-export function CallLayer() {
-    const call = useSyncExternalStore(
-        subscribeActiveCall,
-        getActiveCall,
-        getActiveCallServerSnapshot,
-    );
+export function CallLayer({ onOpenChat }: { onOpenChat?: (sessionId: string) => void }) {
+    useEffect(() => {
+        if (!onOpenChat) return;
+        const handler = (event: Event) => {
+            const sessionId = (event as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
+            if (sessionId) onOpenChat(sessionId);
+        };
+        window.addEventListener("phone-open-chat", handler);
+        return () => window.removeEventListener("phone-open-chat", handler);
+    }, [onOpenChat]);
 
-    if (!call) return null;
-
-    // 占位：不可见、不占位、不吃事件，只用于在开发面板里确认「常驻层拿到了哪一路通话」
-    return (
-        <div
-            data-call-layer-probe=""
-            data-session-id={call.sessionId}
-            data-character-id={call.characterId ?? ""}
-            data-kind={call.kind}
-            data-minimized={call.minimized ? "1" : "0"}
-            aria-hidden
-            style={{ display: "none" }}
-        />
-    );
+    return null;
 }
