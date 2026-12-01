@@ -19,6 +19,8 @@ import { useCallKeyboardOffsetStyle } from "./use-call-keyboard-offset";
 import { isAndroidBrowser, isIOSDevice } from "./voice-input-platform";
 import { CallVolumeControl } from "./call-volume-control";
 import { startIncomingCallVibration } from "@/lib/call-vibration";
+import { useCallReplyQueue, CALL_REPLY_QUEUE_LIMIT } from "./use-call-reply-queue";
+import { useCallAutoChat } from "./use-call-auto-chat";
 
 // ── Types ───────────────────────────────────────────
 
@@ -215,6 +217,12 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
     };
 
     // ── Conversation turn ────────────────────────────
+
+    // 自动搭话的回报通道：runConversationTurn 定义在 hook 之前，直接用 hook 返回值会踩 TDZ（坑 6），
+    // 这里用 ref 中转，hook 初始化后再把函数塞进来（坑 7 的同一套模式）
+    const autoChatNotifyRef = useRef<((hadContent: boolean) => void) | null>(null);
+    const autoChatUserSpokeRef = useRef<(() => void) | null>(null);
+
     const runConversationTurn = useCallback(async (userText?: string) => {
         if (userText) {
             const userMsg = pushChatMessage({
@@ -233,6 +241,9 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 disableTools: true,
             });
             if (stateRef.current === "ENDED") return;
+
+            // 本轮是否有角色说出了内容：群聊是多角色循环，退避要按「整轮有没有人说话」判断
+            let spokeAny = false;
 
             for (const r of results) {
                 if (stateRef.current === "ENDED") return;
@@ -262,6 +273,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                     senderName: r.characterName,
                 });
                 messagesRef.current = [...messagesRef.current, aiMsg];
+                spokeAny = true;
 
                 setSubtitles(prev => [...prev, {
                     id: aiMsg.id, role: "assistant",
@@ -291,6 +303,9 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 setSpeakingCharId(null);
             }
 
+            // 整轮没人说出内容 → 自动搭话退避（坑 17）
+            autoChatNotifyRef.current?.(spokeAny);
+
             if (stateRef.current !== "ENDED") setCallState("IDLE");
         } catch (error: any) {
             console.error("[GroupCall] Error:", error);
@@ -303,6 +318,48 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
             }
         }
     }, [isVideo, session, playCallAudio]);
+
+    // ── 消息排队补发（坑 13：忙时不再"空发"）────────
+
+    const { pendingCount, enqueue, clear: clearReplyQueue } = useCallReplyQueue({
+        callState,
+        send: (text) => runConversationTurn(text),
+    });
+    const [queueRejectedAt, setQueueRejectedAt] = useState(0);
+
+    useEffect(() => {
+        if (!queueRejectedAt) return;
+        const timer = setTimeout(() => setQueueRejectedAt(0), 2500);
+        return () => clearTimeout(timer);
+    }, [queueRejectedAt]);
+
+    // ── 自动搭话（坑 17）──────────────────────────
+    // 群聊没有 minimized prop（原版无小窗），这里按「永远全屏」处理
+
+    // 群聊没有独立开关：配置存在 kv-db 里是全局的，在语音/视频通话顶栏打开即对此生效
+    const { notifyUserSpoke, notifyTurnResult } = useCallAutoChat({
+        callState,
+        trigger: () => { void runConversationTurn(); },
+    });
+
+    useEffect(() => {
+        autoChatNotifyRef.current = notifyTurnResult;
+        autoChatUserSpokeRef.current = notifyUserSpoke;
+    }, [notifyTurnResult, notifyUserSpoke]);
+
+    /** 所有「用户主动说一句」的入口统一走这里：空闲直发，忙时入队，队满拒收 */
+    const submitUserTurn = useCallback((raw: string): boolean => {
+        const text = raw.trim();
+        if (!text) return false;
+        if (stateRef.current === "ENDED") return false;
+        const result = enqueue(text);
+        if (result === "rejected") {
+            setQueueRejectedAt(Date.now());
+            return false;
+        }
+        autoChatUserSpokeRef.current?.();
+        return true;
+    }, [enqueue]);
 
     // ── Auto-listen ──────────────────────────────────
     const startListening = useCallback(() => {
@@ -323,7 +380,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
             },
             onFinal: (text) => {
                 sttRef.current = null;
-                if (text.trim()) runConversationTurn(text.trim());
+                if (text.trim()) submitUserTurn(text.trim());
                 else { setInterimText(""); setCallState("IDLE"); }
             },
             onError: (error) => {
@@ -342,7 +399,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                 sttRef.current = null;
                 if (stateRef.current === "USER_SPEAKING" || stateRef.current === "IDLE") {
                     const fallback = interimTextRef.current;
-                    if (fallback.trim()) runConversationTurn(fallback.trim());
+                    if (fallback.trim()) submitUserTurn(fallback.trim());
                     else { setInterimText(""); setCallState("IDLE"); }
                 }
             },
@@ -350,7 +407,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
 
         sttRef.current = stt;
         if (stt.isSupported) stt.start();
-    }, [androidTextInputOnly, holdToTalk, runConversationTurn, characters]);
+    }, [androidTextInputOnly, holdToTalk, submitUserTurn, characters]);
 
     useEffect(() => {
         if (holdToTalk) return; // 按住说话模式无自动监听
@@ -388,11 +445,11 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
 
     const handleTextSubmit = useCallback(() => {
         const text = typedText.trim();
-        if (!text || callState !== "IDLE") return;
+        if (!text) return;
         if (sttRef.current) { sttRef.current.abort(); sttRef.current = null; }
-        setTypedText("");
-        runConversationTurn(text);
-    }, [typedText, callState, runConversationTurn]);
+        // 忙时入队，排队成功才清空输入框；队满则保留原文并提示
+        if (submitUserTurn(text)) setTypedText("");
+    }, [typedText, submitUserTurn]);
 
     // 按住说话（非 iOS）：按下录音，松开转写后走对话轮。群聊无单角色绑定，
     // 识别配置取第一个可用的 OpenAI 兼容语音配置。
@@ -405,7 +462,7 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
         onTranscribeStart: () => {
             if (stateRef.current === "USER_SPEAKING") setCallState("PROCESSING");
         },
-        onTranscript: (text) => { void runConversationTurn(text); },
+        onTranscript: (text) => { submitUserTurn(text); },
         onError: (message) => {
             setSubtitles(prev => [...prev, { id: `stt-err-${Date.now()}`, role: "assistant", text: `⚠️ ${message}` }]);
             if (stateRef.current === "USER_SPEAKING" || stateRef.current === "PROCESSING") {
@@ -426,8 +483,11 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
             content: `[我挂断了群${callTypeLabel}](时长 ${formatTime(callDuration)})`,
         });
 
+        // 挂断清空待发队列，避免残留到下一通电话
+        clearReplyQueue();
+
         setTimeout(() => onEnd(), 1500);
-    }, [session.id, callDuration, onEnd, callTypeLabel]);
+    }, [session.id, callDuration, onEnd, callTypeLabel, clearReplyQueue]);
 
     // 通话音频会话 + 卸载兜底：不经挂断键退出时释放识别与在途播放，
     // 防止识别自动重启循环在后台无限自我重启、麦克风永不归还（详见 voice-call-screen）。
@@ -452,18 +512,39 @@ export function GroupCallScreen({ type, session, characters, onEnd, initiator = 
                     handleTextSubmit();
                 }}
             >
+                {/* 排队可见化：忙时发的消息不会消失，用户要看得见它在等 */}
+                {(pendingCount > 0 || queueRejectedAt > 0) && (
+                    <div
+                        role="status"
+                        className="call-queue-strip"
+                        style={{
+                            alignSelf: "center",
+                            marginBottom: 4,
+                            padding: "3px 10px",
+                            borderRadius: 999,
+                            background: "rgba(0,0,0,0.42)",
+                            color: queueRejectedAt > 0 ? "#ffd60a" : "rgba(255,255,255,0.92)",
+                            fontSize: 12,
+                            lineHeight: "18px",
+                        }}
+                    >
+                        {queueRejectedAt > 0
+                            ? `待发已满（最多 ${CALL_REPLY_QUEUE_LIMIT} 条），等对方说完再发`
+                            : `对方说完就发 · 还有 ${pendingCount} 条`}
+                    </div>
+                )}
                 <div className="call-text-input-shell">
+                    {/* 忙时也允许输入：消息会入队，等对方说完自动补发（坑 13） */}
                     <input
                         value={typedText}
                         onChange={e => setTypedText(e.target.value)}
                         className="call-text-input"
-                        placeholder={callState === "IDLE" ? "输入你想说的话..." : "稍等对方说完..."}
-                        disabled={callState !== "IDLE"}
+                        placeholder={callState === "IDLE" ? "输入你想说的话..." : "对方说完就发..."}
                     />
                     <button
                         type="submit"
                         className="call-text-send-btn"
-                        disabled={!typedText.trim() || callState !== "IDLE"}
+                        disabled={!typedText.trim()}
                         aria-label="发送"
                     >
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
