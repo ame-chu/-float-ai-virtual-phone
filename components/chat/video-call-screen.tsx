@@ -696,7 +696,25 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
             <button
                 type="button"
                 className="call-mini-window"
-                style={{ backgroundImage: `url(${bgImageResolved || character.avatar || ""})` }}
+                style={{
+                    backgroundImage: `url(${bgImageResolved || character.avatar || ""})`,
+                    // portal 到 body 后：固定定位，浮在整页最上层，任何界面下都可见（坑 10）
+                    position: "fixed",
+                    left: 12,
+                    bottom: "calc(96px + env(safe-area-inset-bottom, 0px))",
+                    zIndex: 9999,
+                    width: 64,
+                    height: 88,
+                    borderRadius: 14,
+                    overflow: "hidden",
+                    backgroundSize: "cover",
+                    backgroundPosition: "center",
+                    border: "1px solid rgba(255,255,255,0.28)",
+                    boxShadow: "0 6px 20px rgba(0,0,0,0.32)",
+                    padding: 0,
+                    cursor: "pointer",
+                    touchAction: "manipulation",
+                }}
                 onClick={onRestore}
                 aria-label={`返回与${character.name}的视频通话`}
                 title="点击返回通话"
