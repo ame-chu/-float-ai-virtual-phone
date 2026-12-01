@@ -33,7 +33,6 @@ import { DwellingApp } from "@/components/dwelling/dwelling-app";
 import { MascotFloat } from "@/components/mascot/mascot-float";
 import { MascotPreviewHost } from "@/components/mascot/mascot-preview-host";
 import { CallLayer } from "@/components/chat/call-layer";
-import { hasActiveCall } from "@/lib/call-session-store";
 import { useMusicControlsOptional } from "@/lib/music-context";
 import { PhoneResourcesApp, type ResourceSubPage } from "@/components/phone-resources-app";
 import { CheckPhoneApp } from "@/components/checkphone/checkphone-app";
@@ -3972,8 +3971,17 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }
 
     if (activeApp === "chat") {
-      // 聊天 App 改为下方独立挂载（通话中需保持存活），这里不再渲染
-      return null;
+      return (
+        <PhoneChatApp
+          onClose={() => {
+            setActiveApp(null);
+            setActiveChatSession(null);
+            setChatInitSessionId(null);
+          }}
+          initialSessionId={chatInitSessionId}
+          onSessionChange={setActiveChatSession}
+        />
+      );
     }
 
     if (activeApp === "theme") {
@@ -4118,16 +4126,6 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       ? <PhonePlaceholderApp icon={ICONS[activeApp as IconId]} onClose={() => setActiveApp(null)} />
       : null;
   }
-
-  // ── 通话进行中保持聊天 App 挂载（支柱 A）────────────────
-  // 原来 activeApp 一变，renderAppBody 就换组件，PhoneChatApp 整个卸载、通话跟着断。
-  // 现在只要全局还有一路通话在进行，就把聊天 App 留着（只隐藏），音频与计时继续。
-  // 用 useRef 而非 useState：这个值本身不需要触发重渲染，
-  // activeApp 变化或通话状态变化（useSyncExternalStore）时本来就会重渲染。
-  //  这里直接读全局状态、不加任何新 hook（避免与组件内已有的提前 return 冲突）：
-  //  activeApp 每次变化都会重渲染，够用了。
-  //  通话结束而用户停在桌面时，聊天 App 会多挂一会儿（隐藏着，无副作用），下次交互即卸载。
-  const keepChatMounted = activeApp === "chat" || hasActiveCall();
 
   return (
     <>
@@ -4694,12 +4692,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                   </>
                 ) : (
                   <>
-                    {/* chat 由下方独立挂载，这里不再渲染空壳（否则两个 phone-app-pane 会各占一半高度） */}
-                    {activeApp !== "chat" && (
-                      <section className="phone-app-pane" style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
-                        {renderAppBody()}
-                      </section>
-                    )}
+                    <section className="phone-app-pane" style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
+                      {renderAppBody()}
+                    </section>
                     {/* DwellingApp stays mounted while generating — auto-unmounts when idle */}
                     {dwellingMounted && (
                       <section className="phone-app-pane" style={activeApp !== "dwelling" ? { display: "none" } : undefined}>
@@ -4707,21 +4702,6 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                           onClose={() => setActiveApp(null)}
                           visible={activeApp === "dwelling"}
                           onIdle={() => { if (activeApp !== "dwelling") setDwellingMounted(false); }}
-                        />
-                      </section>
-                    )}
-                    {/* 聊天 App 单独挂载：通话进行中即使切走/回桌面也保持挂载，
-                        通话屏不被卸载，计时、字幕、语音都继续（支柱 A） */}
-                    {keepChatMounted && (
-                      <section className="phone-app-pane" style={activeApp !== "chat" ? { display: "none" } : undefined}>
-                        <PhoneChatApp
-                          onClose={() => {
-                            setActiveApp(null);
-                            setActiveChatSession(null);
-                            setChatInitSessionId(null);
-                          }}
-                          initialSessionId={chatInitSessionId}
-                          onSessionChange={setActiveChatSession}
                         />
                       </section>
                     )}
