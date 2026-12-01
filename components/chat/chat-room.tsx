@@ -28,6 +28,7 @@ import remarkGfm from "remark-gfm";
 import { createPortal } from "react-dom";
 
 import { loadCharacters } from "@/lib/character-storage";
+import { startCall, endCall, minimizeCall, restoreCall, hasActiveCall, isCallActiveForSession } from "@/lib/call-session-store";
 import { Character } from "@/lib/character-types";
 import { loadCustomAppChatPlusActions, type RegisteredCustomAppChatPlusAction } from "@/lib/custom-app-chat-directives";
 import { CUSTOM_APPS_UPDATED_EVENT, getInstalledCustomApp } from "@/lib/custom-app-storage";
@@ -1126,6 +1127,40 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [callMinimized, setCallMinimized] = useState(false);
     const [callInitiator, setCallInitiator] = useState<"user" | "character">("user");
     const [callInitiatorName, setCallInitiatorName] = useState<string>("");
+
+    // ── 通话状态同步到全局常驻层（支柱 A）────────────────
+    // 本组件内部仍按原有 5 个 state 渲染通话屏（行为不变）。
+    // 这里只把「有一通电话正在进行」这件事告诉全局：桌面壳据此保持本组件挂载，
+    // 于是切到别的 App、返回桌面时通话不会被卸载。
+    // 之所以不直接改成常驻层渲染，是为了先拿到收益、又不破坏现有通话实现（可随时回退）。
+    useEffect(() => {
+        if (showVoiceCall || showVideoCall) {
+            const isVideo = showVideoCall;
+            startCall({
+                sessionId: session.id,
+                characterId: session.contactId,
+                kind: isVideo ? "video" : "voice",
+                mediaType: isVideo ? "video" : "voice",
+                initiator: callInitiator,
+                initiatorName: callInitiatorName || undefined,
+            });
+            // 小窗状态同步，供以后原生浮窗使用
+            if (callMinimized) minimizeCall();
+            else restoreCall();
+            return;
+        }
+        // 两个都关了：如果全局记录的是本会话这一路，就结束它
+        if (hasActiveCall() && isCallActiveForSession(session.id)) {
+            endCall();
+        }
+    }, [showVoiceCall, showVideoCall, callMinimized, callInitiator, callInitiatorName, session.id, session.contactId]);
+
+    // 本会话被卸载（用户真的关掉了聊天）时，兜底结束它名下的通话
+    useEffect(() => () => {
+        if (hasActiveCall() && isCallActiveForSession(session.id)) {
+            endCall();
+        }
+    }, [session.id]);
     const [userIdentity, setUserIdentity] = useState<UserIdentity | null>(null);
     const [enterToSendEnabled, setEnterToSendEnabled] = useState(() => loadChatAppSettings().enterToSendEnabled === true);
 
