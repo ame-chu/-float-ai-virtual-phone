@@ -25,6 +25,16 @@ import { CallVolumeControl } from "./call-volume-control";
 import { startIncomingCallVibration } from "@/lib/call-vibration";
 import { useCallReplyQueue, CALL_REPLY_QUEUE_LIMIT } from "./use-call-reply-queue";
 import { useCallAutoChat } from "./use-call-auto-chat";
+import {
+    hasShellOverlay,
+    startShellOverlay,
+    stopShellOverlay,
+    showShellOverlay,
+    hideShellOverlay,
+    subscribeShellOverlayEvents,
+    requestShellOverlayPermission,
+    canDrawShellOverlay,
+} from "@/lib/shell-call-overlay";
 
 // ── Types ───────────────────────────────────────────
 
@@ -115,6 +125,14 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         setInterimText("");
         if (audioAbortRef.current) { audioAbortRef.current(); audioAbortRef.current = null; }
         if (window.speechSynthesis) window.speechSynthesis.cancel();
+        // 缩小成小窗时顺手把原生系统浮窗亮出来（真机切出去也能看见）
+        if (hasShellOverlay() && canDrawShellOverlay()) showShellOverlay();
+    }, [minimized]);
+
+    // 恢复全屏：原生浮窗收回（网页里已经能看到通话界面了，不必叠加）
+    useEffect(() => {
+        if (minimized) return;
+        if (hasShellOverlay()) hideShellOverlay();
     }, [minimized]);
 
     // 来电等待接听：循环振动（开关在聊天主页，iOS 网页不支持自动无效果）
@@ -490,6 +508,41 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         return true;
     }, [enqueue]);
 
+    // ── 原生系统浮窗（支柱 B）────────────────────────
+    // 只在原生壳里生效；浏览器里 hasShellOverlay() 为 false，整段静默降级。
+    const [overlayPermissionNeeded, setOverlayPermissionNeeded] = useState(false);
+
+    useEffect(() => {
+        if (!hasShellOverlay()) return;
+        // 通话一通就在前台把服务暖好（坑 2）：此刻 App 在前台，
+        // 启动前台服务不会被拒；窗口先建出来藏着，切后台只改可见性。
+        const ok = startShellOverlay({
+            name: character.name,
+            avatar: character.avatar,
+            meta: "语音通话中",
+            callId: session.id,
+            elapsedSeconds: 0,
+        });
+        setOverlayPermissionNeeded(!ok);
+        return () => {
+            stopShellOverlay();
+        };
+    }, [character.name, character.avatar, session.id]);
+
+    // 原生浮窗被点击 / 挂断：与网页小窗共用同一套动作
+    const hangupRef = useRef<() => void>(() => {});
+    useEffect(() => {
+        return subscribeShellOverlayEvents((event) => {
+            if (event.action === "restore") {
+                onRestore?.();
+            } else if (event.action === "hangup") {
+                hangupRef.current();
+            } else if (event.action === "needPermission") {
+                setOverlayPermissionNeeded(true);
+            }
+        });
+    }, [onRestore]);
+
     // ── Auto-listen: 进入 IDLE 自动开始监听 ────────
 
     const startListening = useCallback(() => {
@@ -692,9 +745,16 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         // 挂断清空待发队列，避免残留到下一通电话
         clearReplyQueue();
 
+        // 挂断后浮窗必须消失，不留悬空残留
+        stopShellOverlay();
+
         // Delay then close
         setTimeout(() => onEnd(), 1500);
     }, [session.id, callDuration, onEnd, clearReplyQueue]);
+    // 原生浮窗点「挂断」时走同一个 handler（用 ref 转发，避免 effect 依赖高频变化的值）
+    useEffect(() => {
+        hangupRef.current = handleHangup;
+    }, [handleHangup]);
 
     // ── Render ──────────────────────────────────────
 
@@ -818,6 +878,25 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                                 ? `待发已满（最多 ${CALL_REPLY_QUEUE_LIMIT} 条），等对方说完再发`
                                 : `对方说完就发 · 还有 ${pendingCount} 条`}
                         </div>
+                    )}
+                    {/* 浮窗权限没开时给明确入口（坑 18：特殊权限弹窗都弹不出来，必须跳系统设置） */}
+                    {overlayPermissionNeeded && (
+                        <button
+                            type="button"
+                            onClick={() => requestShellOverlayPermission()}
+                            style={{
+                                marginTop: 4,
+                                padding: "3px 10px",
+                                borderRadius: 999,
+                                fontSize: 11,
+                                lineHeight: "18px",
+                                border: "1px solid rgba(255,214,10,0.7)",
+                                background: "rgba(0,0,0,0.42)",
+                                color: "#ffd60a",
+                            }}
+                        >
+                            开启悬浮窗权限，切出去也能看见通话
+                        </button>
                     )}
                     {/* 自动搭话开关：会花 API 额度，默认关，必须用户自己开（坑 17 防失控） */}
                     {callState !== "CONNECTING" && callState !== "ENDED" && (

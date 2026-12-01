@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- 通话系统浮窗：SYSTEM_ALERT_WINDOW 属特殊权限，声明后还需用户去系统设置手动开启 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
@@ -52,6 +55,13 @@
             android:name=".PushService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <!-- 通话系统浮窗：mediaPlayback 类型，播放走媒体通道，
+             切后台后不受浮窗可见性影响（坑 5-切后台声音断） -->
+        <service
+            android:name=".CallOverlayService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <receiver
             android:name=".BootReceiver"

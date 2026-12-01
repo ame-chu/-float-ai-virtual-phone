@@ -105,6 +105,8 @@ class MainActivity : AppCompatActivity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
 
         webView.addJavascriptInterface(ShellBridge(), "AndroidShell")
+        // 原生 → 网页事件通道：浮窗点击、挂断权限提示等都经它派发 CustomEvent
+        ShellBus.attach(webView)
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -211,9 +213,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        ShellBus.detach(webView)
         CookieManager.getInstance().flush()
         webView.destroy()
         super.onDestroy()
+    }
+
+    /**
+     * 浮窗显隐的驱动源（坑 3）。
+     *
+     * 不能靠网页的 visibilitychange：App 一退到后台，WebView 的 JS 会被系统冻结或节流，
+     * 「网页通知原生显示浮窗」这条链路在源头就断了。而 onStop / onStart 是系统回调，
+     * 不受 JS 是否在跑影响。网页那条链路保留为辅助，但不能当主路径。
+     */
+    override fun onStop() {
+        super.onStop()
+        CallOverlayService.onHostBackground()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        CallOverlayService.onHostForeground()
     }
 
     /** 暴露给网页的原生桥（网页侧可用 window.AndroidShell 特性检测壳环境）。 */
@@ -243,5 +263,88 @@ class MainActivity : AppCompatActivity() {
                 )
             }
         }
+
+        // ── 通话系统浮窗（支柱 B）────────────────────────────
+        // 网页侧用法：if (window.AndroidShell?.startCallOverlay) { ... }
+        // 全部 runCatching：浮窗出问题不能拖垮通话本身。
+
+        /**
+         * 通话一通就调用：此刻 App 在前台，启动前台服务不会被系统拒绝（坑 2）。
+         * 窗口会建出来但先藏着，等 onStop 才显示。
+         */
+        @JavascriptInterface
+        fun startCallOverlay(
+            name: String,
+            avatar: String,
+            meta: String,
+            callId: String,
+            elapsedSeconds: Int,
+        ): Boolean {
+            if (!CallOverlayService.canDraw(this@MainActivity)) {
+                ShellBus.dispatchOverlayEvent("needPermission")
+                return false
+            }
+            CallOverlayService.start(this@MainActivity, name, avatar, meta, callId, elapsedSeconds)
+            return true
+        }
+
+        @JavascriptInterface
+        fun updateCallOverlay(
+            name: String,
+            avatar: String,
+            meta: String,
+            callId: String,
+            elapsedSeconds: Int,
+        ) {
+            CallOverlayService.update(this@MainActivity, name, avatar, meta, callId, elapsedSeconds)
+        }
+
+        /** 只改可见性，不重新启动服务 */
+        @JavascriptInterface
+        fun showCallOverlay() {
+            CallOverlayService.show(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun hideCallOverlay() {
+            CallOverlayService.hide(this@MainActivity)
+        }
+
+        @JavascriptInterface
+        fun stopCallOverlay() {
+            CallOverlayService.stop(this@MainActivity)
+        }
+
+        /** 浮窗权限是否已授予（SYSTEM_ALERT_WINDOW 属特殊权限，只能查，不能弹窗申请） */
+        @JavascriptInterface
+        fun canDrawOverlay(): Boolean = CallOverlayService.canDraw(this@MainActivity)
+
+        /**
+         * 跳系统设置让用户手动开浮窗权限（坑 18）。
+         * 特殊权限 requestPermissions() 弹不出窗，只能这样。
+         */
+        @JavascriptInterface
+        fun requestOverlayPermission() {
+            runCatching {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName"),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
+        }
+
+        /**
+         * 排障面板数据（坑 5）：canDraw / running / hasInstance / windowAdded / visible / lastError。
+         * 「浮窗不出现」时先看这里，哪一项为否就是哪一环断了。
+         */
+        @JavascriptInterface
+        fun getOverlayDebugInfo(): String =
+            runCatching { CallOverlayService.debugInfo(this@MainActivity) }.getOrDefault("{}")
+
+        /** 用户授权后已经运行的进程不会自动感知，页面重新可见时重查一次（坑 18） */
+        @JavascriptInterface
+        fun getOverlayVersion(): String = "1"
     }
 }

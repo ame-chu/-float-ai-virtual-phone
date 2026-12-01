@@ -16,8 +16,9 @@ android {
         applicationId "app.floatphone.shell"
         minSdk 26
         targetSdk 34
-        versionCode 1
-        versionName "1.0.0"
+        // 改了壳就必须递增，否则 Android 拒绝覆盖安装（表现为「应用未安装」）
+        versionCode 2
+        versionName "1.1.0"
         buildConfigField "String", "SITE_URL", "\"${siteUrl}\""
     }
 
