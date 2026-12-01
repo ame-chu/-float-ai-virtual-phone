@@ -4694,9 +4694,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                   </>
                 ) : (
                   <>
-                    <section className="phone-app-pane" style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
-                      {renderAppBody()}
-                    </section>
+                    {/* chat 由下方独立挂载，这里不再渲染空壳（否则两个 phone-app-pane 会各占一半高度） */}
+                    {activeApp !== "chat" && (
+                      <section className="phone-app-pane" style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
+                        {renderAppBody()}
+                      </section>
+                    )}
                     {/* DwellingApp stays mounted while generating — auto-unmounts when idle */}
                     {dwellingMounted && (
                       <section className="phone-app-pane" style={activeApp !== "dwelling" ? { display: "none" } : undefined}>
