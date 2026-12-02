@@ -333,9 +333,13 @@ class CallOverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        // 注意：`when (intent?.action)` 不会把 intent 智能转换成非空，
+        // 分支里直接用 intent 会编译失败（Only safe calls allowed on a nullable receiver）。
+        // 所以先取一个非空局部变量。
+        val cmd = intent ?: return START_STICKY
+        when (cmd.action) {
             ACTION_START -> {
-                readPayload(intent)
+                readPayload(cmd)
                 // 预热：此刻 App 在前台，窗口先建出来藏着（坑 2）
                 ensureOverlay()
                 setOverlayVisible(false)
@@ -346,8 +350,8 @@ class CallOverlayService : Service() {
             ACTION_STOP -> teardown()
             ACTION_HEARTBEAT_START -> {
                 startHeartbeat(
-                    intent.getIntExtra(EXTRA_HEARTBEAT_INTERVAL, 0),
-                    intent.getIntExtra(EXTRA_HEARTBEAT_MAX, 0),
+                    cmd.getIntExtra(EXTRA_HEARTBEAT_INTERVAL, 0),
+                    cmd.getIntExtra(EXTRA_HEARTBEAT_MAX, 0),
                 )
             }
             ACTION_HEARTBEAT_STOP -> stopHeartbeat()
