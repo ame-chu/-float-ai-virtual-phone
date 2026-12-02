@@ -192,7 +192,10 @@ class CallOverlayService : Service() {
     private var rootLayout: LinearLayout? = null
     private var overlayVisible = false
 
-    private var avatarView: ImageView? = null
+    /** 头像位容器（图片与首字母兜底叠放） */
+    private var avatarView: android.widget.FrameLayout? = null
+    private var avatarImage: ImageView? = null
+    private var avatarFallback: TextView? = null
     private var nameView: TextView? = null
     private var metaView: TextView? = null
 
@@ -300,11 +303,33 @@ class CallOverlayService : Service() {
             setBackgroundColor(0xCC1C1C1E.toInt())
         }
 
-        val avatar = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
+        // 头像位：图片 + 首字母兜底两层叠放。
+        // 只用 ImageView 的话，加载失败时就是一块空白，用户无法区分「没图」和「浮窗坏了」。
+        val avatarBox = android.widget.FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(58), dp(58))
-            // 注意：底图不要挂 setOnClickListener（坑 11）——可点击的 ImageView 会消费触摸事件，
+            setBackgroundColor(0x33FFFFFF)
         }
+        val avatarImage = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            // 注意：底图不要挂 setOnClickListener（坑 11）——可点击的 ImageView 会消费触摸事件，
+            // 父容器的拖动监听就永远收不到 DOWN/MOVE，表现为「拖不动，一按还跳回 App」。
+        }
+        val avatarFallback = TextView(this).apply {
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+            )
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 22f
+            text = "?"
+        }
+        avatarBox.addView(avatarImage)
+        avatarBox.addView(avatarFallback)
         val name = TextView(this).apply {
             setTextColor(0xFFFFFFFF.toInt())
             textSize = 10f
@@ -320,11 +345,13 @@ class CallOverlayService : Service() {
             gravity = Gravity.CENTER
         }
 
-        layout.addView(avatar)
+        layout.addView(avatarBox)
         layout.addView(name)
         layout.addView(meta)
 
-        avatarView = avatar
+        avatarView = avatarBox
+        this.avatarImage = avatarImage
+        this.avatarFallback = avatarFallback
         nameView = name
         metaView = meta
 
@@ -395,6 +422,8 @@ class CallOverlayService : Service() {
             rootLayout = null
             rootView = null
             avatarView = null
+            avatarImage = null
+            avatarFallback = null
             nameView = null
             metaView = null
             added.exceptionOrNull()?.let {
@@ -415,29 +444,106 @@ class CallOverlayService : Service() {
         loadAvatar()
     }
 
-    /** 按浮窗实际宽度降采样解码，避免大图撑爆内存（坑 1） */
+    /**
+     * 加载头像。
+     *
+     * 三种来源都要支持，否则就是静默失败——BitmapFactory.decodeFile 在路径不是文件时
+     * 返回 null 而不抛异常，只写 if (bitmap != null) 会变成「没图、也没错误」：
+     *   1. cacheDir 里的文件路径（data URL 经 prepareAvatarRef 落盘，正常路径）
+     *   2. http(s) 外链（角色头像允许外链），必须异步下载
+     *   3. 其他（如 IndexedDB 的资产 ID）—— 无法解析，记录原因并显示首字母占位
+     */
     private fun loadAvatar() {
         val view = avatarView ?: return
         if (avatarPath.isEmpty()) {
-            view.setImageDrawable(null)
+            setAvatarFallback("空")
+            lastError = "头像为空：网页未传来 avatar"
             return
         }
-        runCatching {
-            if (avatarPath.startsWith("data:image/")) return
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(avatarPath, bounds)
-            var sample = 1
-            val target = dp(OVERLAY_WIDTH_DP)
-            while (bounds.outWidth / sample > target.coerceAtLeast(1) * 2 && sample < 16) {
-                sample *= 2
+        when {
+            avatarPath.startsWith("http://") || avatarPath.startsWith("https://") -> {
+                Thread {
+                    runCatching {
+                        val request = okhttp3.Request.Builder().url(avatarPath).build()
+                        val client = okhttp3.OkHttpClient()
+                        client.newCall(request).execute().use { response ->
+                            val bytes = response.body?.bytes()
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val bitmap = decodeSampledBytes(bytes)
+                                handler.post {
+                                    if (bitmap != null) setAvatarBitmap(bitmap)
+                                    else setAvatarFallback(callName)
+                                }
+                            } else {
+                                handler.post { setAvatarFallback(callName) }
+                                lastError = "头像下载为空: ${response.code}"
+                            }
+                        }
+                    }.onFailure {
+                        lastError = "头像下载失败: ${it.javaClass.simpleName}: ${it.message}"
+                        handler.post { setAvatarFallback(callName) }
+                    }
+                }.start()
             }
-            val options = BitmapFactory.Options().apply {
-                inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.ARGB_8888
+            avatarPath.startsWith("data:image/") -> {
+                // 理论上不会走到：prepareAvatarRef 已把 data URL 落成文件。留着记录线索。
+                setAvatarFallback(callName)
+                lastError = "头像仍是 data URL，未落成文件"
             }
-            val bitmap: Bitmap? = BitmapFactory.decodeFile(avatarPath, options)
-            if (bitmap != null) view.setImageBitmap(bitmap)
-        }.onFailure { lastError = "loadAvatar: ${it.message}" }
+            else -> {
+                val bitmap = decodeSampledFile(avatarPath)
+                if (bitmap != null) {
+                    setAvatarBitmap(bitmap)
+                } else {
+                    // 到这里说明 avatarPath 既不是 http 也不像可读文件（例如资产 ID）
+                    setAvatarFallback(callName)
+                    lastError = "头像解码失败，path=$avatarPath"
+                }
+            }
+        }
+    }
+
+    private fun setAvatarBitmap(bitmap: Bitmap) {
+        avatarImage?.setImageBitmap(bitmap)
+        avatarImage?.visibility = View.VISIBLE
+        avatarFallback?.visibility = View.GONE
+    }
+
+    /** 没有可用头像时显示首字母，别留一块空白让对方以为浮窗坏了 */
+    private fun setAvatarFallback(name: String) {
+        avatarImage?.setImageDrawable(null)
+        avatarImage?.visibility = View.GONE
+        avatarFallback?.text = name.trim().take(1).ifEmpty { "?" }
+        avatarFallback?.visibility = View.VISIBLE
+    }
+
+    private fun decodeSampledFile(path: String): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSizeFor(bounds.outWidth)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeFile(path, options)
+    }.getOrNull()
+
+    private fun decodeSampledBytes(bytes: ByteArray): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSizeFor(bounds.outWidth)
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }.getOrNull()
+
+    /** 按浮窗实际宽度降采样，避免大图撑爆内存（坑 1） */
+    private fun sampleSizeFor(width: Int): Int {
+        val target = dp(OVERLAY_WIDTH_DP).coerceAtLeast(1) * 2
+        var sample = 1
+        while (width / sample > target && sample < 16) sample *= 2
+        return sample
     }
 
     private fun setOverlayVisible(visible: Boolean) {
@@ -454,6 +560,8 @@ class CallOverlayService : Service() {
         rootView = null
         rootLayout = null
         avatarView = null
+        avatarImage = null
+        avatarFallback = null
         nameView = null
         metaView = null
     }
