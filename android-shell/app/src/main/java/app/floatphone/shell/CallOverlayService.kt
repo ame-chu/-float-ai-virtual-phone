@@ -536,6 +536,23 @@ class CallOverlayService : Service() {
                 showReplyBar()
             }
 
+            // 双击判定：单击必须延后 300ms 才执行，否则双击的第一下会先把
+            // 用户拽回 App 全屏，第二下就落在一个不同的界面上。
+            private var lastTapAt = 0L
+            private var singleTapPosted = false
+            private val singleTapRunnable = Runnable {
+                singleTapPosted = false
+                // 轻点：回到小手机并恢复通话全屏
+                ShellBus.dispatchOverlayEvent("restore", JSONObject().put("callId", callId))
+                runCatching {
+                    startActivity(
+                        Intent(this@CallOverlayService, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                        }
+                    )
+                }.onFailure { lastError = "startActivity: ${it.message}" }
+            }
+
             override fun onTouch(v: View, event: android.view.MotionEvent): Boolean {
                 when (event.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
@@ -570,15 +587,23 @@ class CallOverlayService : Service() {
                             longPressPosted = false
                         }
                         if (!dragging) {
-                            // 轻点：回到小手机并恢复通话全屏
-                            ShellBus.dispatchOverlayEvent("restore", JSONObject().put("callId", callId))
-                            runCatching {
-                                startActivity(
-                                    Intent(this@CallOverlayService, MainActivity::class.java).apply {
-                                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-                                    }
-                                )
-                            }.onFailure { lastError = "startActivity: ${it.message}" }
+                            val now = System.currentTimeMillis()
+                            if (now - lastTapAt < 300) {
+                                // 双击：唤出语音回复面板，全程留在桌面
+                                lastTapAt = 0L
+                                if (singleTapPosted) {
+                                    handler.removeCallbacks(singleTapRunnable)
+                                    singleTapPosted = false
+                                }
+                                showVoiceBar()
+                            } else {
+                                // 第一下：先别急着回 App，等 300ms 看有没有第二下
+                                lastTapAt = now
+                                if (!singleTapPosted) {
+                                    singleTapPosted = true
+                                    handler.postDelayed(singleTapRunnable, 300)
+                                }
+                            }
                         }
                         return true
                     }
@@ -756,6 +781,25 @@ class CallOverlayService : Service() {
                 },
             )
         }.onFailure { lastError = "showReplyBar: ${it.javaClass.simpleName}: ${it.message}" }
+    }
+
+    /**
+     * 语音回复面板（双击浮窗触发）。
+     *
+     * 录音必须在原生做：App 在后台时 WebView 的 JS 被系统冻结、getUserMedia
+     * 拿不到麦克风，所以网页插件那套在桌面用不了。这里拉起 VoiceReplyActivity，
+     * 由它用 MediaRecorder 录音并直传 STT，转出的文字仍走 reply 事件回网页。
+     */
+    private fun showVoiceBar() {
+        runCatching {
+            startActivity(
+                Intent(this, VoiceReplyActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(VoiceReplyActivity.EXTRA_CALL_ID, callId)
+                    putExtra(VoiceReplyActivity.EXTRA_NAME, callName)
+                },
+            )
+        }.onFailure { lastError = "showVoiceBar: ${it.javaClass.simpleName}: ${it.message}" }
     }
 
     /**

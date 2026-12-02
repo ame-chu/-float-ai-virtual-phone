@@ -53,6 +53,20 @@
         <!-- 浮窗长按后的快捷回复条：透明主题的底部输入卡片。
              用 Activity 而不是 overlay 窗口，是因为软键盘在 overlay 上会反复
              resize 导致闪屏（详见 CallReplyActivity 的类注释）。 -->
+        <!-- 浮窗双击后的语音回复面板：原生录音 + 直传 STT。
+             同样用 Activity 而非 overlay 窗口，理由与 CallReplyActivity 相同
+             （overlay 窗口在软键盘弹出时会反复重算尺寸导致闪屏）。 -->
+        <activity
+            android:name=".VoiceReplyActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.FloatShell.Reply"
+            android:windowSoftInputMode="adjustResize"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:finishOnTaskLaunch="true" />
+
         <activity
             android:name=".CallReplyActivity"
             android:exported="false"
