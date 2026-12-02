@@ -204,6 +204,62 @@ class CallOverlayService : Service() {
     private var callId: String = ""
     private var avatarPath: String = ""
 
+    /**
+     * 时长按「墙钟」推算（坑 14）：网页把已通话秒数传过来时记一个基准点，
+     * 之后每秒用 now - 基准 算出当前秒数。这样 App 退后台、线程被节流都不影响正确性。
+     */
+    private var baseElapsedSeconds: Int = 0
+    private var baseAtMillis: Long = 0
+    private var ticker: Runnable? = null
+
+    private fun currentElapsedSeconds(): Int {
+        if (baseAtMillis == 0L) return baseElapsedSeconds
+        return baseElapsedSeconds + ((System.currentTimeMillis() - baseAtMillis) / 1000).toInt()
+    }
+
+    private fun applyElapsed(elapsedSeconds: Int) {
+        // 只前进不后退：页面被冻结时上报的可能是旧值，无条件覆盖会把时长往回拽
+        if (elapsedSeconds >= currentElapsedSeconds()) {
+            baseElapsedSeconds = elapsedSeconds
+            baseAtMillis = System.currentTimeMillis()
+        }
+    }
+
+    private fun formatElapsed(seconds: Int): String {
+        val m = seconds / 60
+        val s = seconds % 60
+        return "%02d:%02d".format(m, s)
+    }
+
+    /** 每秒刷新浮窗文字；窗口没显示也照跑，保证显示瞬间就是正确时长 */
+    private fun startTicker() {
+        if (ticker != null) return
+        val runnable = object : Runnable {
+            override fun run() {
+                refreshElapsedText()
+                handler.postDelayed(this, 1000)
+            }
+        }
+        ticker = runnable
+        handler.post(runnable)
+    }
+
+    private fun stopTicker() {
+        ticker?.let { handler.removeCallbacks(it) }
+        ticker = null
+    }
+
+    private fun refreshElapsedText() {
+        val elapsed = currentElapsedSeconds()
+        val prefix = if (callMeta.isNotEmpty()) "$callMeta · " else ""
+        metaView?.text = prefix + formatElapsed(elapsed)
+        // 通知栏也更新，用户在系统通知里也能看到通话时长
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -222,6 +278,7 @@ class CallOverlayService : Service() {
                 // 预热：此刻 App 在前台，窗口先建出来藏着（坑 2）
                 ensureOverlay()
                 setOverlayVisible(false)
+                startTicker()
             }
             ACTION_SHOW -> setOverlayVisible(true)
             ACTION_HIDE -> setOverlayVisible(false)
@@ -234,6 +291,7 @@ class CallOverlayService : Service() {
     override fun onDestroy() {
         running = false
         if (liveInstance === this) liveInstance = null
+        stopTicker()
         removeOverlay()
         super.onDestroy()
     }
@@ -243,6 +301,9 @@ class CallOverlayService : Service() {
         intent.getStringExtra(EXTRA_META)?.let { callMeta = it }
         intent.getStringExtra(EXTRA_CALL_ID)?.let { callId = it }
         intent.getStringExtra(EXTRA_AVATAR_PATH)?.let { avatarPath = it }
+        if (intent.hasExtra(EXTRA_ELAPSED)) {
+            applyElapsed(intent.getIntExtra(EXTRA_ELAPSED, 0))
+        }
     }
 
     private fun ensureChannel() {
@@ -273,7 +334,7 @@ class CallOverlayService : Service() {
         }
         return builder
             .setContentTitle(callName.ifEmpty { "通话中" })
-            .setContentText("通话进行中，返回小手机继续")
+            .setContentText("已通话 ${formatElapsed(currentElapsedSeconds())}，点击返回小手机")
             .setSmallIcon(R.drawable.ic_stat)
             .setOngoing(true)
             .setContentIntent(pending)
@@ -442,6 +503,8 @@ class CallOverlayService : Service() {
         nameView?.text = callName
         metaView?.text = callMeta
         loadAvatar()
+        // 窗口刚建好时立刻显示当前时长，别等下一个整秒才跳出来
+        refreshElapsedText()
     }
 
     /**
@@ -567,6 +630,9 @@ class CallOverlayService : Service() {
     }
 
     private fun teardown() {
+        stopTicker()
+        baseAtMillis = 0L
+        baseElapsedSeconds = 0
         removeOverlay()
         overlayVisible = false
         stopForeground(STOP_FOREGROUND_REMOVE)

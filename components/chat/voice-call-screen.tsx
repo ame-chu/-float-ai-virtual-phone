@@ -29,6 +29,7 @@ import {
     hasShellOverlay,
     startShellOverlay,
     stopShellOverlay,
+    updateShellOverlay,
     showShellOverlay,
     hideShellOverlay,
     subscribeShellOverlayEvents,
@@ -551,6 +552,25 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             setNativeOverlayUsable(false);
         };
     }, [character.name, character.avatar, session.id]);
+
+    // 把已通话秒数同步给原生浮窗（坑 14：原生按墙钟推算，只前进不后退）。
+    // 用 ref 拿最新值，避免把每秒变化的 callDuration 放进 effect 依赖。
+    const durationRef = useRef(0);
+    useEffect(() => {
+        durationRef.current = callDuration;
+    }, [callDuration]);
+
+    useEffect(() => {
+        if (!nativeOverlayUsable) return;
+        if (callState === "CONNECTING" || callState === "ENDED") return;
+        updateShellOverlay({
+            name: character.name,
+            avatar: character.avatar,
+            meta: "语音通话中",
+            callId: session.id,
+            elapsedSeconds: durationRef.current,
+        });
+    }, [nativeOverlayUsable, callState, character.name, character.avatar, session.id]);
 
     // 原生浮窗被点击 / 挂断：与网页小窗共用同一套动作
     const hangupRef = useRef<() => void>(() => {});
