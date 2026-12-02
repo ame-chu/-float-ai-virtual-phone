@@ -35,7 +35,8 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         val SITE_URL: String = BuildConfig.SITE_URL
-        const val VERSION = "1.0.0"
+        // 与 build.gradle 的 versionName 保持一致，方便在网页里确认装的是哪个壳版本
+        const val VERSION = "1.2.2"
         /** 来电接听等场景的站内深链（必须以 SITE_URL 开头，否则忽略） */
         const val EXTRA_OPEN_URL = "open_url"
     }

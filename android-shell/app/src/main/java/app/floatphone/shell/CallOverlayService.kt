@@ -591,6 +591,8 @@ class CallOverlayService : Service() {
         nameView?.text = callName
         metaView?.text = callMeta
         loadAvatar()
+        // 窗口一建好就显示当前时长，别等下一个整秒才跳出来
+        refreshElapsedText()
     }
 
     /**
