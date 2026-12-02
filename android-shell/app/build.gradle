@@ -19,8 +19,9 @@ android {
         // 改了壳就必须递增，否则 Android 拒绝覆盖安装（表现为「应用未安装」）
         // 1.2.4 / 10：修复壳内麦克风（WebView PermissionRequest 过期）后递增。
         // 之前那次修复忘了 bump，导致 1.2.3 有两种行为完全不同的包，排障时分不清装的是哪个。
-        versionCode 10
-        versionName "1.2.4"
+        // 1.2.5 / 11：修复通话浮窗前台服务崩溃（startForeground 早于通知渠道创建 → 闪退）。
+        versionCode 11
+        versionName "1.2.5"
         buildConfigField "String", "SITE_URL", "\"${siteUrl}\""
     }
 
