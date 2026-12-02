@@ -25,6 +25,13 @@ import { CallVolumeControl } from "./call-volume-control";
 import { startIncomingCallVibration } from "@/lib/call-vibration";
 import { useCallReplyQueue, CALL_REPLY_QUEUE_LIMIT } from "./use-call-reply-queue";
 import { useCallAutoChat } from "./use-call-auto-chat";
+import {
+    hasShellOverlay,
+    startShellOverlay,
+    stopShellOverlay,
+    subscribeShellOverlayEvents,
+    requestShellOverlayPermission,
+} from "@/lib/shell-call-overlay";
 
 // ── Types ───────────────────────────────────────────
 
@@ -674,22 +681,50 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         // 挂断清空待发队列，避免残留到下一通电话
         clearReplyQueue();
 
+        // 挂断后浮窗必须消失，不留悬空残留
+        stopShellOverlay();
+
         setTimeout(() => onEnd(), 1500);
     }, [session.id, callDuration, onEnd, stopCameraStream, clearReplyQueue]);
-
-    // 原生浮窗目前只接了语音通话；视频这边保持 false，
-    // 网页小窗照常渲染（不影响功能，只是切到后台时没有原生窗）。
-    const nativeOverlayUsable = false;
-    // 页面是否可见：切到后台时 WebView 页面不可见
-    const [pageVisible, setPageVisible] = useState(
-        () => typeof document === "undefined" || document.visibilityState !== "hidden",
-    );
+    // 原生浮窗点「挂断」时走同一个 handler（ref 转发，避免 effect 依赖高频变化的值）
     useEffect(() => {
-        if (typeof document === "undefined") return;
-        const onVisibility = () => setPageVisible(document.visibilityState !== "hidden");
-        document.addEventListener("visibilitychange", onVisibility);
-        return () => document.removeEventListener("visibilitychange", onVisibility);
-    }, []);
+        hangupRef.current = handleHangup;
+    }, [handleHangup]);
+
+    // ── 原生系统浮窗（支柱 B）────────────────────────
+    // 与语音通话同一套：壳内可用时，缩小态完全交给系统浮窗，网页小窗关掉。
+    const [overlayPermissionNeeded, setOverlayPermissionNeeded] = useState(false);
+    const [nativeOverlayUsable, setNativeOverlayUsable] = useState(false);
+
+    useEffect(() => {
+        if (!hasShellOverlay()) return;
+        const ok = startShellOverlay({
+            name: character.name,
+            avatar: character.avatar,
+            meta: "视频通话中",
+            callId: session.id,
+            elapsedSeconds: 0,
+        });
+        setOverlayPermissionNeeded(!ok);
+        setNativeOverlayUsable(ok);
+        return () => {
+            stopShellOverlay();
+            setNativeOverlayUsable(false);
+        };
+    }, [character.name, character.avatar, session.id]);
+
+    const hangupRef = useRef<() => void>(() => {});
+    useEffect(() => {
+        return subscribeShellOverlayEvents((event) => {
+            if (event.action === "restore") {
+                onRestore?.();
+            } else if (event.action === "hangup") {
+                hangupRef.current();
+            } else if (event.action === "needPermission") {
+                setOverlayPermissionNeeded(true);
+            }
+        });
+    }, [onRestore]);
 
     // 通话音频会话 + 卸载兜底：不经挂断键退出时释放识别与在途播放，
     // 防止识别自动重启循环在后台无限自我重启、麦克风永不归还（详见 voice-call-screen）。
@@ -705,9 +740,13 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
 
     // ── Render ──────────────────────────────────────
 
+    // 壳内（原生浮窗可用）：缩小态完全交给系统浮窗，网页小窗关掉。
+    // 浏览器里没有系统浮窗，才继续用网页小窗兜底。
+    if (minimized && nativeOverlayUsable) {
+        return null;
+    }
+
     if (minimized) {
-        // 页面被切到后台时由原生浮窗接管，这里不再画网页小窗，避免回到 App 看到两个窗
-        if (nativeOverlayUsable && !pageVisible) return null;
         const miniWindow = (
             <button
                 type="button"
@@ -899,6 +938,25 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
                             ? `待发已满（最多 ${CALL_REPLY_QUEUE_LIMIT} 条），等对方说完再发`
                             : `对方说完就发 · 还有 ${pendingCount} 条`}
                     </div>
+                )}
+                {/* 浮窗权限没开时给明确入口（特殊权限弹窗弹不出来，必须跳系统设置） */}
+                {overlayPermissionNeeded && (
+                    <button
+                        type="button"
+                        onClick={() => requestShellOverlayPermission()}
+                        style={{
+                            marginTop: 4,
+                            padding: "3px 10px",
+                            borderRadius: 999,
+                            fontSize: 11,
+                            lineHeight: "18px",
+                            border: "1px solid rgba(255,214,10,0.7)",
+                            background: "rgba(0,0,0,0.42)",
+                            color: "#ffd60a",
+                        }}
+                    >
+                        开启悬浮窗权限，切出去也能看见通话
+                    </button>
                 )}
                 {/* 自动搭话开关：会花 API 额度，默认关，必须用户自己开（坑 17 防失控） */}
                 {callState !== "CONNECTING" && callState !== "ENDED" && (

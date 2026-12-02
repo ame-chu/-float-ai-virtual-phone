@@ -773,12 +773,15 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
     // ── Render ──────────────────────────────────────
 
+    // ── 缩小态 ──────────────────────────────────────
+    // 壳内（原生浮窗可用）：完全交给系统浮窗，网页小窗关掉。
+    // 系统浮窗能拖动、能点回全屏、离开 App 也可见，网页小窗在壳里纯属重复。
+    // 浏览器里没有系统浮窗，才继续用网页小窗兜底。
+    if (minimized && nativeOverlayUsable) {
+        return null;
+    }
+
     if (minimized) {
-        // 只用系统真悬浮窗：原生可用时，网页小窗一个都不画。
-        // 之前按 pageVisible 判断是错的——在小手机内部缩成小窗时页面仍然可见，
-        // 于是网页小窗和原生浮窗同时出现，用户看到两个。
-        // 浏览器里 nativeOverlayUsable 恒为 false，仍走下面的网页小窗。
-        if (nativeOverlayUsable) return null;
         const miniWindow = (
             <button
                 type="button"
