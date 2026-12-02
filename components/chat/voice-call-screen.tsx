@@ -29,7 +29,6 @@ import {
     hasShellOverlay,
     startShellOverlay,
     stopShellOverlay,
-    updateShellOverlay,
     showShellOverlay,
     hideShellOverlay,
     subscribeShellOverlayEvents,
@@ -553,24 +552,11 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         };
     }, [character.name, character.avatar, session.id]);
 
-    // 把已通话秒数同步给原生浮窗（坑 14：原生按墙钟推算，只前进不后退）。
-    // 用 ref 拿最新值，避免把每秒变化的 callDuration 放进 effect 依赖。
-    const durationRef = useRef(0);
+    // 原生回复条发来的话交给 submitUserTurn（排队补发通道），用 ref 转发避免订阅重建
+    const submitRef = useRef(submitUserTurn);
     useEffect(() => {
-        durationRef.current = callDuration;
-    }, [callDuration]);
-
-    useEffect(() => {
-        if (!nativeOverlayUsable) return;
-        if (callState === "CONNECTING" || callState === "ENDED") return;
-        updateShellOverlay({
-            name: character.name,
-            avatar: character.avatar,
-            meta: "语音通话中",
-            callId: session.id,
-            elapsedSeconds: durationRef.current,
-        });
-    }, [nativeOverlayUsable, callState, character.name, character.avatar, session.id]);
+        submitRef.current = submitUserTurn;
+    }, [submitUserTurn]);
 
     // 原生浮窗被点击 / 挂断：与网页小窗共用同一套动作
     const hangupRef = useRef<() => void>(() => {});
@@ -591,6 +577,11 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
                 onRestoreRef.current?.();
             } else if (event.action === "hangup") {
                 hangupRef.current();
+            } else if (event.action === "reply") {
+                // 原生回复条发来的话：走同一条排队补发通道，
+                // 忙时自动入队、队满拒收，与网页内输入完全一致
+                const text = event.text?.trim();
+                if (text) submitRef.current(text);
             } else if (event.action === "needPermission") {
                 setOverlayPermissionNeeded(true);
             } else if (event.action === "hostForeground") {

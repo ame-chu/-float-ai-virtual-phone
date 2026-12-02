@@ -199,66 +199,14 @@ class CallOverlayService : Service() {
     private var nameView: TextView? = null
     private var metaView: TextView? = null
 
+    /** 快捷回复条（独立窗口，可聚焦；见 showReplyBar 的注释） */
+    private var replyView: View? = null
+    private var replyInput: android.widget.EditText? = null
+
     private var callName: String = ""
     private var callMeta: String = ""
     private var callId: String = ""
     private var avatarPath: String = ""
-
-    /**
-     * 时长按「墙钟」推算（坑 14）：网页把已通话秒数传过来时记一个基准点，
-     * 之后每秒用 now - 基准 算出当前秒数。这样 App 退后台、线程被节流都不影响正确性。
-     */
-    private var baseElapsedSeconds: Int = 0
-    private var baseAtMillis: Long = 0
-    private var ticker: Runnable? = null
-
-    private fun currentElapsedSeconds(): Int {
-        if (baseAtMillis == 0L) return baseElapsedSeconds
-        return baseElapsedSeconds + ((System.currentTimeMillis() - baseAtMillis) / 1000).toInt()
-    }
-
-    private fun applyElapsed(elapsedSeconds: Int) {
-        // 只前进不后退：页面被冻结时上报的可能是旧值，无条件覆盖会把时长往回拽
-        if (elapsedSeconds >= currentElapsedSeconds()) {
-            baseElapsedSeconds = elapsedSeconds
-            baseAtMillis = System.currentTimeMillis()
-        }
-    }
-
-    private fun formatElapsed(seconds: Int): String {
-        val m = seconds / 60
-        val s = seconds % 60
-        return "%02d:%02d".format(m, s)
-    }
-
-    /** 每秒刷新浮窗文字；窗口没显示也照跑，保证显示瞬间就是正确时长 */
-    private fun startTicker() {
-        if (ticker != null) return
-        val runnable = object : Runnable {
-            override fun run() {
-                refreshElapsedText()
-                handler.postDelayed(this, 1000)
-            }
-        }
-        ticker = runnable
-        handler.post(runnable)
-    }
-
-    private fun stopTicker() {
-        ticker?.let { handler.removeCallbacks(it) }
-        ticker = null
-    }
-
-    private fun refreshElapsedText() {
-        val elapsed = currentElapsedSeconds()
-        val prefix = if (callMeta.isNotEmpty()) "$callMeta · " else ""
-        metaView?.text = prefix + formatElapsed(elapsed)
-        // 通知栏也更新，用户在系统通知里也能看到通话时长
-        runCatching {
-            val manager = getSystemService(NotificationManager::class.java)
-            manager?.notify(NOTIFICATION_ID, buildNotification())
-        }
-    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -278,7 +226,6 @@ class CallOverlayService : Service() {
                 // 预热：此刻 App 在前台，窗口先建出来藏着（坑 2）
                 ensureOverlay()
                 setOverlayVisible(false)
-                startTicker()
             }
             ACTION_SHOW -> setOverlayVisible(true)
             ACTION_HIDE -> setOverlayVisible(false)
@@ -291,7 +238,6 @@ class CallOverlayService : Service() {
     override fun onDestroy() {
         running = false
         if (liveInstance === this) liveInstance = null
-        stopTicker()
         removeOverlay()
         super.onDestroy()
     }
@@ -301,9 +247,6 @@ class CallOverlayService : Service() {
         intent.getStringExtra(EXTRA_META)?.let { callMeta = it }
         intent.getStringExtra(EXTRA_CALL_ID)?.let { callId = it }
         intent.getStringExtra(EXTRA_AVATAR_PATH)?.let { avatarPath = it }
-        if (intent.hasExtra(EXTRA_ELAPSED)) {
-            applyElapsed(intent.getIntExtra(EXTRA_ELAPSED, 0))
-        }
     }
 
     private fun ensureChannel() {
@@ -334,7 +277,7 @@ class CallOverlayService : Service() {
         }
         return builder
             .setContentTitle(callName.ifEmpty { "通话中" })
-            .setContentText("已通话 ${formatElapsed(currentElapsedSeconds())}，点击返回小手机")
+            .setContentText("通话进行中，返回小手机继续")
             .setSmallIcon(R.drawable.ic_stat)
             .setOngoing(true)
             .setContentIntent(pending)
@@ -437,12 +380,22 @@ class CallOverlayService : Service() {
             private var startY = 0
             private var dragging = false
 
+            private var longPressPosted = false
+            private val longPressRunnable = Runnable {
+                // 长按：弹快捷回复条（另开窗口，坑 11）
+                longPressPosted = false
+                dragging = true // 吃掉后续 UP，避免同时触发「回全屏」
+                showReplyBar()
+            }
+
             override fun onTouch(v: View, event: android.view.MotionEvent): Boolean {
                 when (event.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         downX = event.rawX; downY = event.rawY
                         startX = params.x; startY = params.y
                         dragging = false
+                        longPressPosted = true
+                        handler.postDelayed(longPressRunnable, 550)
                         return true
                     }
                     android.view.MotionEvent.ACTION_MOVE -> {
@@ -450,6 +403,11 @@ class CallOverlayService : Service() {
                         val dy = event.rawY - downY
                         if (!dragging && (kotlin.math.abs(dx) > dp(4) || kotlin.math.abs(dy) > dp(4))) {
                             dragging = true
+                            // 手指一移动就取消长按，避免「想拖动却弹出回复条」
+                            if (longPressPosted) {
+                                handler.removeCallbacks(longPressRunnable)
+                                longPressPosted = false
+                            }
                         }
                         if (dragging) {
                             params.x = startX + dx.toInt()
@@ -459,6 +417,10 @@ class CallOverlayService : Service() {
                         return true
                     }
                     android.view.MotionEvent.ACTION_UP -> {
+                        if (longPressPosted) {
+                            handler.removeCallbacks(longPressRunnable)
+                            longPressPosted = false
+                        }
                         if (!dragging) {
                             // 轻点：回到小手机并恢复通话全屏
                             ShellBus.dispatchOverlayEvent("restore", JSONObject().put("callId", callId))
@@ -503,8 +465,6 @@ class CallOverlayService : Service() {
         nameView?.text = callName
         metaView?.text = callMeta
         loadAvatar()
-        // 窗口刚建好时立刻显示当前时长，别等下一个整秒才跳出来
-        refreshElapsedText()
     }
 
     /**
@@ -616,7 +576,92 @@ class CallOverlayService : Service() {
         view.visibility = if (visible) View.VISIBLE else View.GONE
     }
 
+    /**
+     * 快捷回复条（坑 11）。
+     *
+     * 浮窗主体是 FLAG_NOT_FOCUSABLE（不该抢焦点），但输入框必须能聚焦才能调起键盘打字，
+     * 所以这里【另开一个窗口】，而且这个窗口【不能】带 FLAG_NOT_FOCUSABLE。
+     * 判断：「不能打字的输入框」几乎都是这个原因。
+     */
+    private fun showReplyBar() {
+        if (replyView != null) {
+            replyInput?.requestFocus()
+            return
+        }
+        val manager = windowManager ?: return
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(8), dp(8))
+            setBackgroundColor(0xF21C1C1E.toInt())
+        }
+        val input = android.widget.EditText(this).apply {
+            hint = "说点什么…"
+            setHintTextColor(0x80FFFFFF.toInt())
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 13f
+            setSingleLine(true)
+            setBackgroundColor(0x22FFFFFF)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val send = TextView(this).apply {
+            text = "发送"
+            setTextColor(0xFF4CD964.toInt())
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(6), dp(4), dp(6))
+            setOnClickListener {
+                val text = input.text?.toString()?.trim().orEmpty()
+                if (text.isNotEmpty()) {
+                    // 交给网页去发：网页侧把这条走正常的排队补发通道，
+                    // 忙时自动入队，不在这里做任何通话逻辑判断
+                    ShellBus.dispatchOverlayEvent(
+                        "reply",
+                        JSONObject().put("text", text).put("callId", callId),
+                    )
+                }
+                input.setText("")
+                hideReplyBar()
+            }
+        }
+        layout.addView(input)
+        layout.addView(send)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            // 关键：只带 NOT_TOUCH_MODAL，不带 NOT_FOCUSABLE，输入框才能拿到焦点打字
+            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM
+            y = dp(120)
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
+        }
+
+        val added = runCatching { manager.addView(layout, params) }
+        if (added.isFailure) {
+            lastError = "replyBar addView: ${added.exceptionOrNull()?.message}"
+            return
+        }
+        replyView = layout
+        replyInput = input
+        input.requestFocus()
+    }
+
+    private fun hideReplyBar() {
+        val view = replyView ?: return
+        runCatching { windowManager?.removeView(view) }
+        replyView = null
+        replyInput = null
+    }
+
     private fun removeOverlay() {
+        // 回复条是独立窗口，必须一起拆，否则会留一条悬空的输入栏
+        hideReplyBar()
         val view = rootView ?: return
         runCatching { windowManager?.removeView(view) }
             .onFailure { lastError = "removeView: ${it.message}" }
@@ -630,9 +675,6 @@ class CallOverlayService : Service() {
     }
 
     private fun teardown() {
-        stopTicker()
-        baseAtMillis = 0L
-        baseElapsedSeconds = 0
         removeOverlay()
         overlayVisible = false
         stopForeground(STOP_FOREGROUND_REMOVE)
