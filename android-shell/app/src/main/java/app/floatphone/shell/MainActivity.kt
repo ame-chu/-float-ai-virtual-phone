@@ -234,6 +234,13 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         CallOverlayService.onHostForeground()
+        // 主动通知网页「App 回到前台」。
+        // 不能指望页面的 visibilitychange：WebView 在后台时 JS 被冻结，
+        // 恢复瞬间那个事件经常不触发，于是网页不知道该把通话界面接回来。
+        // 延迟一点派发，确保 WebView 的 JS 已经恢复执行。
+        webView.postDelayed({
+            ShellBus.dispatchOverlayEvent("hostForeground")
+        }, 300)
     }
 
     /** 暴露给网页的原生桥（网页侧可用 window.AndroidShell 特性检测壳环境）。 */

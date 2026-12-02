@@ -728,17 +728,34 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         return () => document.removeEventListener("visibilitychange", onVisibility);
     }, [nativeOverlayUsable, onRestore]);
 
+    // 原生事件订阅：用 ref 读当前状态，避免高频值进依赖导致重复订阅
+    const overlayStateRef = useRef({ minimized, native: nativeOverlayUsable });
+    useEffect(() => {
+        overlayStateRef.current = { minimized, native: nativeOverlayUsable };
+    }, [minimized, nativeOverlayUsable]);
+
+    const onRestoreRef = useRef(onRestore);
+    useEffect(() => {
+        onRestoreRef.current = onRestore;
+    }, [onRestore]);
+
     useEffect(() => {
         return subscribeShellOverlayEvents((event) => {
             if (event.action === "restore") {
-                onRestore?.();
+                onRestoreRef.current?.();
             } else if (event.action === "hangup") {
                 hangupRef.current();
             } else if (event.action === "needPermission") {
                 setOverlayPermissionNeeded(true);
+            } else if (event.action === "hostForeground") {
+                // App 回到前台：原生已藏起浮窗；缩小态必须把通话界面接回来
+                const state = overlayStateRef.current;
+                if (state.minimized && state.native) {
+                    onRestoreRef.current?.();
+                }
             }
         });
-    }, [onRestore]);
+    }, []);
 
     // 通话音频会话 + 卸载兜底：不经挂断键退出时释放识别与在途播放，
     // 防止识别自动重启循环在后台无限自我重启、麦克风永不归还（详见 voice-call-screen）。

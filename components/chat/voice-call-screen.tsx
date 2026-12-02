@@ -554,17 +554,36 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
 
     // 原生浮窗被点击 / 挂断：与网页小窗共用同一套动作
     const hangupRef = useRef<() => void>(() => {});
+    // 原生事件订阅。用 ref 读当前缩小态与原生可用性，避免把高频值放进依赖导致重复订阅。
+    const overlayStateRef = useRef({ minimized, native: nativeOverlayUsable });
+    useEffect(() => {
+        overlayStateRef.current = { minimized, native: nativeOverlayUsable };
+    }, [minimized, nativeOverlayUsable]);
+
+    const onRestoreRef = useRef(onRestore);
+    useEffect(() => {
+        onRestoreRef.current = onRestore;
+    }, [onRestore]);
+
     useEffect(() => {
         return subscribeShellOverlayEvents((event) => {
             if (event.action === "restore") {
-                onRestore?.();
+                onRestoreRef.current?.();
             } else if (event.action === "hangup") {
                 hangupRef.current();
             } else if (event.action === "needPermission") {
                 setOverlayPermissionNeeded(true);
+            } else if (event.action === "hostForeground") {
+                // App 回到前台：原生已经把浮窗藏起来了。如果当前是缩小态，
+                // 必须把通话界面接回来，否则用户回来会看到一个没有通话的界面
+                // （缩小态在壳内不渲染网页小窗，两条都不显示）。
+                const state = overlayStateRef.current;
+                if (state.minimized && state.native) {
+                    onRestoreRef.current?.();
+                }
             }
         });
-    }, [onRestore]);
+    }, []);
 
     // ── Auto-listen: 进入 IDLE 自动开始监听 ────────
 

@@ -16,7 +16,9 @@ export type ShellOverlayAction =
     | "restore"
     | "hangup"
     | "needPermission"
-    | "foregroundApp";
+    | "foregroundApp"
+    /** App 回到前台（由 MainActivity.onStart 主动派发，比 visibilitychange 可靠） */
+    | "hostForeground";
 
 export type ShellOverlayEvent = {
     action: ShellOverlayAction;
