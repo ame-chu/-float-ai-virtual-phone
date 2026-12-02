@@ -33,6 +33,7 @@ import { DwellingApp } from "@/components/dwelling/dwelling-app";
 import { MascotFloat } from "@/components/mascot/mascot-float";
 import { MascotPreviewHost } from "@/components/mascot/mascot-preview-host";
 import { CallLayer } from "@/components/chat/call-layer";
+import { hasActiveCall } from "@/lib/call-session-store";
 import { useMusicControlsOptional } from "@/lib/music-context";
 import { PhoneResourcesApp, type ResourceSubPage } from "@/components/phone-resources-app";
 import { CheckPhoneApp } from "@/components/checkphone/checkphone-app";
@@ -3971,17 +3972,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }
 
     if (activeApp === "chat") {
-      return (
-        <PhoneChatApp
-          onClose={() => {
-            setActiveApp(null);
-            setActiveChatSession(null);
-            setChatInitSessionId(null);
-          }}
-          initialSessionId={chatInitSessionId}
-          onSessionChange={setActiveChatSession}
-        />
-      );
+      // 聊天 App 改为在 workspace 里独立挂载（与 XiaohongshuApp / ShoppingApp 同模式），
+      // 这样通话进行中可以跨「桌面 / 其它 App」保持挂载不被卸载。见下方 chatKeepMounted。
+      return null;
     }
 
     if (activeApp === "theme") {
@@ -4126,6 +4119,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       ? <PhonePlaceholderApp icon={ICONS[activeApp as IconId]} onClose={() => setActiveApp(null)} />
       : null;
   }
+
+  // 通话进行中，聊天 App 必须保持挂载：它在 workspace 里与小红书/购物 App 同模式，
+  // 三元的「桌面 / App」切换不会把它卸载，所以回桌面、切别的 App 时通话都在。
+  // 不新增 hook（组件内部已有提前 return，靠后加 hook 会破坏 hooks 顺序）：
+  // activeApp 每次变化都会重渲染，直接读全局状态即可。
+  const chatKeepMounted = activeApp === "chat" || hasActiveCall();
 
   return (
     <>
@@ -4692,9 +4691,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                   </>
                 ) : (
                   <>
-                    <section className="phone-app-pane" style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
-                      {renderAppBody()}
-                    </section>
+                    {/* chat 由下方独立挂载（通话中要保持存活），这里不渲染，避免出现空的 app-pane */}
+                    {activeApp !== "chat" && (
+                      <section className="phone-app-pane" style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
+                        {renderAppBody()}
+                      </section>
+                    )}
                     {/* DwellingApp stays mounted while generating — auto-unmounts when idle */}
                     {dwellingMounted && (
                       <section className="phone-app-pane" style={activeApp !== "dwelling" ? { display: "none" } : undefined}>
@@ -4735,6 +4737,22 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                           setShoppingMounted(false);
                         }
                       }}
+                    />
+                  </section>
+                )}
+                {/* 聊天 App 独立挂载：通话进行中即使回桌面 / 切到别的 App 也保持挂载，
+                    只隐藏不卸载，通话屏与音频继续（支柱 A）。
+                    位置与小红书/购物一致——在三元之外，才不会被「桌面 / App」切换卸载。 */}
+                {chatKeepMounted && (
+                  <section className="phone-app-pane" style={activeApp !== "chat" ? { display: "none" } : undefined}>
+                    <PhoneChatApp
+                      onClose={() => {
+                        setActiveApp(null);
+                        setActiveChatSession(null);
+                        setChatInitSessionId(null);
+                      }}
+                      initialSessionId={chatInitSessionId}
+                      onSessionChange={setActiveChatSession}
                     />
                   </section>
                 )}
