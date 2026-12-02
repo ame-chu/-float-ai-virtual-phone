@@ -187,6 +187,10 @@ class CallOverlayService : Service() {
             .put("hasInstance", liveInstance != null)
             .put("windowAdded", liveInstance?.rootView != null)
             .put("visible", liveInstance?.overlayVisible == true)
+            // 时长不跳动时看这两项：tickerTicks 长期为 0/1 = 计时器没跑起来；
+            // 它一直在涨但界面不动 = 更新没落到 metaView 上（窗口重建过）。
+            .put("tickerTicks", liveInstance?.tickerTicks ?: 0)
+            .put("elapsed", liveInstance?.currentElapsedSeconds() ?: 0)
             .put("lastError", lastError ?: "")
             .toString()
 
@@ -222,9 +226,7 @@ class CallOverlayService : Service() {
     private var nameView: TextView? = null
     private var metaView: TextView? = null
 
-    /** 快捷回复条（独立窗口，可聚焦；见 showReplyBar 的注释） */
-    private var replyView: View? = null
-    private var replyInput: android.widget.EditText? = null
+    // 快捷回复条已改为独立 Activity（CallReplyActivity），这里不再持有窗口引用
 
     private var callName: String = ""
     private var callMeta: String = ""
@@ -238,6 +240,8 @@ class CallOverlayService : Service() {
     private var baseElapsedSeconds: Int = 0
     private var baseAtMillis: Long = 0
     private var ticker: Runnable? = null
+    /** 已刷新帧数：ticker 是否真的在跑，看 debugInfo 的 tickerTicks 就知道 */
+    private var tickerTicks: Int = 0
 
     private fun currentElapsedSeconds(): Int {
         if (baseAtMillis == 0L) return baseElapsedSeconds
@@ -258,12 +262,26 @@ class CallOverlayService : Service() {
         return "%02d:%02d".format(m, s)
     }
 
+    /**
+     * 每秒刷新时长。
+     *
+     * 调度顺序是这里唯一重要的事：**先 postDelayed，再刷新**。
+     * 早先写的是「先刷新再 postDelayed」，一旦 refreshElapsedText 抛一次异常
+     * （通知权限被撤、国产 ROM 拒绝 notify、metaView 已被回收等），
+     * 调度链就断在那一帧——之后的 postDelayed 永远不会执行。
+     * 用户看到的现象正是「浮窗上只有『语音通话中』，时长停在某个数字再也不动，
+     * 只有窗口重新显示时才跳到新值」（因为 applyContent 里还会刷一次）。
+     * 顺序反过来后，任何单帧异常都不会影响下一帧调度。
+     */
     private fun startTicker() {
         if (ticker != null) return
         val runnable = object : Runnable {
             override fun run() {
-                refreshElapsedText()
+                // 先续上下一帧，再干活：这一帧无论怎么炸，每秒一跳都不会断
                 handler.postDelayed(this, 1000)
+                tickerTicks += 1
+                runCatching { refreshElapsedText() }
+                    .onFailure { lastError = "ticker: ${it.javaClass.simpleName}: ${it.message}" }
             }
         }
         ticker = runnable
@@ -712,90 +730,44 @@ class CallOverlayService : Service() {
     }
 
     /**
-     * 快捷回复条（坑 11）。
+     * 快捷回复条。
      *
-     * 浮窗主体是 FLAG_NOT_FOCUSABLE（不该抢焦点），但输入框必须能聚焦才能调起键盘打字，
-     * 所以这里【另开一个窗口】，而且这个窗口【不能】带 FLAG_NOT_FOCUSABLE。
-     * 判断：「不能打字的输入框」几乎都是这个原因。
+     * 早先是「在服务里另开一个 TYPE_APPLICATION_OVERLAY 窗口 + FLAG_NOT_TOUCH_MODAL
+     * + SOFT_INPUT_ADJUST_RESIZE」。这个组合在真机上会「一点输入框屏幕就开始闪」：
+     * overlay 窗口不受 Activity 那套软键盘编排管，键盘一弹系统就按 ADJUST_RESIZE
+     * 反复重算窗口尺寸，尺寸变化触发焦点变化，焦点变化又让键盘收起/重开 ——
+     * 一个肉眼可见的闪烁死循环。
+     *
+     * 现在改为拉起一个透明主题的 Activity（CallReplyActivity）：Activity 窗口的
+     * 软键盘行为由系统原生处理，不会有这个循环；顺带也能把输入条做成像样的底部卡片，
+     * 而不是一条贴在屏幕下方、没有圆角也没有边距的灰条。
+     *
+     * 后台启动 Activity 之所以可行：本服务本身就依赖 SYSTEM_ALERT_WINDOW，
+     * 持有该权限的应用属于 Android 10+「后台启动 Activity」限制的豁免情形。
      */
     private fun showReplyBar() {
-        if (replyView != null) {
-            replyInput?.requestFocus()
-            return
-        }
-        val manager = windowManager ?: return
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(8), dp(8))
-            setBackgroundColor(0xF21C1C1E.toInt())
-        }
-        val input = android.widget.EditText(this).apply {
-            hint = "说点什么…"
-            setHintTextColor(0x80FFFFFF.toInt())
-            setTextColor(0xFFFFFFFF.toInt())
-            textSize = 13f
-            setSingleLine(true)
-            setBackgroundColor(0x22FFFFFF)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val send = TextView(this).apply {
-            text = "发送"
-            setTextColor(0xFF4CD964.toInt())
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(6), dp(4), dp(6))
-            setOnClickListener {
-                val text = input.text?.toString()?.trim().orEmpty()
-                if (text.isNotEmpty()) {
-                    // 交给网页去发：网页侧把这条走正常的排队补发通道，
-                    // 忙时自动入队，不在这里做任何通话逻辑判断
-                    ShellBus.dispatchOverlayEvent(
-                        "reply",
-                        JSONObject().put("text", text).put("callId", callId),
-                    )
-                }
-                input.setText("")
-                hideReplyBar()
-            }
-        }
-        layout.addView(input)
-        layout.addView(send)
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayType(),
-            // 关键：只带 NOT_TOUCH_MODAL，不带 NOT_FOCUSABLE，输入框才能拿到焦点打字
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.BOTTOM
-            y = dp(120)
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-        }
-
-        val added = runCatching { manager.addView(layout, params) }
-        if (added.isFailure) {
-            lastError = "replyBar addView: ${added.exceptionOrNull()?.message}"
-            return
-        }
-        replyView = layout
-        replyInput = input
-        input.requestFocus()
+        runCatching {
+            startActivity(
+                Intent(this, CallReplyActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    putExtra(CallReplyActivity.EXTRA_CALL_ID, callId)
+                    putExtra(CallReplyActivity.EXTRA_NAME, callName)
+                    putExtra(CallReplyActivity.EXTRA_META, callMeta)
+                },
+            )
+        }.onFailure { lastError = "showReplyBar: ${it.javaClass.simpleName}: ${it.message}" }
     }
 
+    /**
+     * 回复条现在是独立 Activity，生命周期归 Activity 自己（发送或点空白即 finish），
+     * 服务这边没有窗口要拆。保留这个空实现是给 removeOverlay / teardown 留一个
+     * 统一收口，将来若再挂别的附属窗口也在这里拆。
+     */
     private fun hideReplyBar() {
-        val view = replyView ?: return
-        runCatching { windowManager?.removeView(view) }
-        replyView = null
-        replyInput = null
+        // 无窗口需要拆除（旧版 overlay 回复条已移除）
     }
 
     private fun removeOverlay() {
-        // 回复条是独立窗口，必须一起拆，否则会留一条悬空的输入栏
         hideReplyBar()
         val view = rootView ?: return
         runCatching { windowManager?.removeView(view) }

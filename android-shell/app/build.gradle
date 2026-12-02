@@ -17,8 +17,8 @@ android {
         minSdk 26
         targetSdk 34
         // 改了壳就必须递增，否则 Android 拒绝覆盖安装（表现为「应用未安装」）
-        versionCode 8
-        versionName "1.2.2"
+        versionCode 9
+        versionName "1.2.3"
         buildConfigField "String", "SITE_URL", "\"${siteUrl}\""
     }
 

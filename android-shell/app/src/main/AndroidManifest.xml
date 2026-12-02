@@ -47,6 +47,16 @@
             android:turnScreenOn="true"
             android:theme="@style/Theme.FloatShell" />
 
+        <!-- 浮窗长按后的快捷回复条：透明主题的底部输入卡片。
+             用 Activity 而不是 overlay 窗口，是因为软键盘在 overlay 上会反复
+             resize 导致闪屏（详见 CallReplyActivity 的类注释）。 -->
+        <activity
+            android:name=".CallReplyActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/Theme.FloatShell.Reply"
+            android:windowSoftInputMode="adjustResize" />
+
         <receiver
             android:name=".CallActionReceiver"
             android:exported="false" />

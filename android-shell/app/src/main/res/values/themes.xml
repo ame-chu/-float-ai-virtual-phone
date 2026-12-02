@@ -4,4 +4,16 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+
+    <!-- 快捷回复条（CallReplyActivity）：全透明底，只有自己画的底部卡片可见。
+         注意 backgroundDimEnabled 必须关掉，否则系统会在卡片外再盖一层暗色，
+         和卡片自己的暗色遮罩叠成两层，看着发黑。 -->
+    <style name="Theme.FloatShell.Reply" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>
