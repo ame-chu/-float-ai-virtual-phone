@@ -36,7 +36,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         val SITE_URL: String = BuildConfig.SITE_URL
         // 与 build.gradle 的 versionName 保持一致，方便在网页里确认装的是哪个壳版本
-        const val VERSION = "1.2.4"
+        const val VERSION = "1.2.5"
         /** 来电接听等场景的站内深链（必须以 SITE_URL 开头，否则忽略） */
         const val EXTRA_OPEN_URL = "open_url"
     }
@@ -183,8 +183,19 @@ class MainActivity : AppCompatActivity() {
             ): Boolean {
                 filePathCallback?.onReceiveValue(emptyArray())
                 filePathCallback = callback
+                // 不用 params.createIntent()：它把网页的 accept 原样翻译成 Intent 的类型过滤，
+                // 而安卓 DocumentsUI 对 .js/.mjs/.txt 这些后缀推断不出 MIME（多数落到
+                // application/octet-stream 或空），文件在列表里直接灰掉甚至不显示。
+                // 聊天插件只能靠「选 .js 文件」安装，这条路一断就完全装不了插件。
+                // 改为不过滤类型：壳不做内容审查，真正的校验由网页侧的插件安装逻辑负责。
                 return runCatching {
-                    fileChooserLauncher.launch(params.createIntent()); true
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = "*/*"
+                        // 部分国产 ROM 的文档选择器需要显式给出 EXTRA，否则同样只列图片/视频
+                        putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("*/*"))
+                    }
+                    fileChooserLauncher.launch(intent); true
                 }.getOrElse {
                     filePathCallback = null; false
                 }
