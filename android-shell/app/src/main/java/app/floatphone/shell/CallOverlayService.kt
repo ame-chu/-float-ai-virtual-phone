@@ -575,8 +575,11 @@ class CallOverlayService : Service() {
             rootLayout = null
             rootView = null
             avatarView = null
-            avatarImage = null
-            avatarFallback = null
+            // 必须带 this.：本函数里有同名局部 val（avatarImage / avatarFallback），
+            // 不加限定符会变成给局部 val 赋值，编译器同时报「Val cannot be reassigned」
+            // 和「Null can not be a value of a non-null type」两条错。
+            this.avatarImage = null
+            this.avatarFallback = null
             nameView = null
             metaView = null
             added.exceptionOrNull()?.let {
