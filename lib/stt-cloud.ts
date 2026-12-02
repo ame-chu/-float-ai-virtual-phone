@@ -16,7 +16,9 @@ export type CloudSttConfig = {
 };
 
 const DEFAULT_STT_MODEL = "whisper-1";
-const TRANSCRIBE_TIMEOUT_MS = 60_000;
+// 转写超时：正常的 /audio/transcriptions 几秒就回，60 秒的等待只会让用户
+// 长时间停在「识别中」却看不到任何反馈。压到 20 秒，失败即刻可见并带诊断信息。
+const TRANSCRIBE_TIMEOUT_MS = 20_000;
 // 录音兜底上限：忘记松手/指针事件丢失时自动停，避免无限占用麦克风
 const MAX_RECORDING_MS = 60_000;
 
@@ -75,8 +77,12 @@ export async function startCallRecording(): Promise<ActiveCallRecording> {
         throw new Error(`麦克风权限被拒绝或不可用（${name}）`);
     });
 
-    // 优先 opus：体积小、转写接口普遍支持
-    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
+    // mime 顺序：把 audio/mp4（实际产出 m4a/AAC）提到最前。
+    // 原先 webm 优先，体积确实更小，但 webm 是容器格式，不少 OpenAI 兼容的
+    // ASR 服务（SiliconFlow SenseVoice 等）对它解析不了——请求发出去后迟迟
+    // 不返回，前端表现为「一直解析中」，最后撞 60 秒超时。m4a 的兼容性最好。
+    // 逐个回退到 webm，再回退到浏览器默认。
+    const mime = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"]
         .find(m => { try { return MediaRecorder.isTypeSupported(m); } catch { return false; } });
     const recorder = mime
         ? new MediaRecorder(stream, { mimeType: mime, audioBitsPerSecond: 32_000 })
@@ -138,13 +144,22 @@ export async function startCallRecording(): Promise<ActiveCallRecording> {
 /** 调 OpenAI 兼容 /audio/transcriptions 把录音转文字。 */
 export async function transcribeAudioBlob(blob: Blob, config: CloudSttConfig): Promise<string> {
     const type = (blob.type || "").toLowerCase();
-    const ext = type.includes("mp4") ? "mp4"
+    // 扩展名要与真实容器一致：m4a/mp4 的 ACC 音频在多数 ASR 服务上兼容性最好，
+    // webm(opus) 是容器格式，部分服务解析不了会一直不返回。
+    const ext = type.includes("mp4") ? "m4a"
         : type.includes("ogg") ? "ogg"
         : type.includes("wav") ? "wav"
+        : type.includes("aac") ? "aac"
+        : type.includes("webm") ? "webm"
         : "webm";
     const form = new FormData();
     form.set("model", config.model);
     form.set("file", blob, `speech.${ext}`);
+
+    // 诊断信息：失败时把"实际发出去的是什么"一并带出来。
+    // 音频格式不兼容时服务端常常既不返回 4xx 也迟迟不回 body，前端只能看到
+    // 「一直识别中」，把 mime / 体积 / 扩展名打出来才能判断是不是格式问题。
+    const diag = `格式=${type || "空"} 扩展名=${ext} 体积=${Math.round(blob.size / 1024)}KB 模型=${config.model}`;
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), TRANSCRIBE_TIMEOUT_MS);
@@ -157,20 +172,29 @@ export async function transcribeAudioBlob(blob: Blob, config: CloudSttConfig): P
         });
         if (!res.ok) {
             const text = await res.text().catch(() => "");
-            throw new Error(`语音识别 API 错误 ${res.status}: ${text.slice(0, 200)}`);
+            throw new Error(`语音识别 API 错误 ${res.status}: ${text.slice(0, 300)}（${diag}）`);
         }
         const contentType = (res.headers.get("content-type") || "").toLowerCase();
         if (contentType.includes("json")) {
-            const data = await res.json() as { text?: unknown };
-            return typeof data.text === "string" ? data.text.trim() : "";
+            const data = await res.json() as { text?: unknown; error?: unknown };
+            // 有的兼容实现用 200 + {error:...} 表示失败，这里不能当成功
+            if (data.error) {
+                throw new Error(`语音识别失败：${String(data.error).slice(0, 300)}（${diag}）`);
+            }
+            const text = typeof data.text === "string" ? data.text.trim() : "";
+            if (!text) throw new Error(`未识别到内容，服务端返回：${JSON.stringify(data).slice(0, 300)}（${diag}）`);
+            return text;
         }
         // response_format=text 风格的中转直接回纯文本
-        return (await res.text()).trim();
+        const plain = (await res.text()).trim();
+        if (!plain) throw new Error(`服务端返回了空内容（${diag}）`);
+        return plain;
     } catch (e) {
         if (e instanceof DOMException && e.name === "AbortError") {
-            throw new Error(`语音识别超时（超过 ${Math.round(TRANSCRIBE_TIMEOUT_MS / 1000)} 秒无响应）`);
+            throw new Error(`语音识别超时（超过 ${Math.round(TRANSCRIBE_TIMEOUT_MS / 1000)} 秒无响应）（${diag}）`);
         }
-        throw e;
+        if (e instanceof Error) throw new Error(`${e.message}`);
+        throw new Error(`语音识别失败：${String(e)}（${diag}）`);
     } finally {
         clearTimeout(timer);
     }
