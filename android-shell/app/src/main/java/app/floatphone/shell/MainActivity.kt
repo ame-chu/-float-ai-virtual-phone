@@ -60,21 +60,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     // 网页侧 getUserMedia（通话按住说话、语音条录音、视频通话摄像头）触发的
-    // WebView 权限请求：先要系统运行时权限，拿到后再转授给页面。
-    // 不实现 onPermissionRequest 时 WebView 会静默拒绝，页面永远拿不到麦克风。
-    private var pendingWebPermissionRequest: android.webkit.PermissionRequest? = null
+    // WebView 权限请求在 WebChromeClient.onPermissionRequest 里处理。
+    // 不实现它时 WebView 会静默拒绝，页面永远拿不到麦克风。
 
-    private val webPermissionLauncher = registerForActivityResult(
+    /**
+     * 系统运行时权限的申请器（麦克风 / 摄像头）。
+     *
+     * 关键背景：WebView 的 android.webkit.PermissionRequest 生命周期极短，
+     * 弹系统权限窗让用户点「允许」往往要 2~5 秒，等回调回来这个 request 已经失效，
+     * 再 grant() 等于作用在一个废对象上——页面依旧拿不到麦克风。
+     * 表现就是：用户明明在系统设置里授权了，页面仍提示「不支持麦克风 / 权限被拒」。
+     *
+     * 所以不能等 WebView 请求时才去申请系统权限（那是旧实现，PWA 正常、
+     * 壳内必失败的根因：浏览器自己管权限，没有这层中间人）。
+     * 改为【启动时预先拿到系统权限】，onPermissionRequest 触发时直接走
+     * 「缺失为空 → 立即 grant」那条零延迟的分支。
+     */
+    private val mediaPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { _ ->
-        val request = pendingWebPermissionRequest ?: return@registerForActivityResult
-        pendingWebPermissionRequest = null
-        val granted = request.resources.filter { resource ->
-            webResourcePermissions(resource).all {
-                ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+        // 结果不在这里消费：onPermissionRequest 每次都会重新查系统权限，
+        // 有就直授、没有就拒绝并再次引导授权。
+    }
+
+    /** 启动时预申请媒体权限，避免 WebView 的 PermissionRequest 在等系统弹窗时失效 */
+    private fun ensureMediaPermissions() {
+        val missing = listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+            .filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
             }
+        if (missing.isNotEmpty()) {
+            runCatching { mediaPermissionLauncher.launch(missing.toTypedArray()) }
         }
-        if (granted.isEmpty()) request.deny() else request.grant(granted.toTypedArray())
     }
 
     private fun webResourcePermissions(resource: String): List<String> = when (resource) {
@@ -129,14 +146,30 @@ class MainActivity : AppCompatActivity() {
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
                 val supported = request.resources.filter { webResourcePermissions(it).isNotEmpty() }
-                if (supported.isEmpty()) { request.deny(); return }
+                if (supported.isEmpty()) { runCatching { request.deny() }; return }
                 val missing = supported.flatMap { webResourcePermissions(it) }
                     .distinct()
                     .filter { ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED }
-                if (missing.isEmpty()) { request.grant(supported.toTypedArray()); return }
-                if (pendingWebPermissionRequest != null) { request.deny(); return }
-                pendingWebPermissionRequest = request
-                webPermissionLauncher.launch(missing.toTypedArray())
+                if (missing.isEmpty()) {
+                    // 正常路径：启动时 ensureMediaPermissions() 已拿到系统权限，这里零延迟直授
+                    runCatching { request.grant(supported.toTypedArray()) }
+                        .onFailure { Toast.makeText(this@MainActivity, "麦克风授权失败，请重开 App 再试", Toast.LENGTH_LONG).show() }
+                    return
+                }
+                // 系统权限还没给（用户首次安装、或在设置里撤销过）。
+                // 这里【绝不能】把 request 存起来等系统弹窗：它几秒后就失效，
+                // 用户点完「允许」再 grant 是无效的，页面拿到的仍是拒绝。
+                // 正确做法是立刻 deny 本次，然后申请系统权限；用户授权后
+                // 页面重新调用 getUserMedia，就会走上面那条直授分支。
+                runCatching { request.deny() }
+                runCatching { mediaPermissionLauncher.launch(missing.toTypedArray()) }
+                // 告诉页面「去要权限了，稍后重试」，避免它把这次失败当成设备不支持
+                runCatching {
+                    ShellBus.dispatchOverlayEvent(
+                        "mediaPermission",
+                        org.json.JSONObject().put("resources", org.json.JSONArray(missing)),
+                    )
+                }
             }
 
             override fun onShowFileChooser(
@@ -185,6 +218,9 @@ class MainActivity : AppCompatActivity() {
         // 冷启动带深链（如来电接听）直接加载目标；否则加载首页
         webView.loadUrl(consumeOpenUrl(intent) ?: SITE_URL)
         ensurePushService()
+        // 必须在页面调用 getUserMedia 之前拿到系统麦克风/摄像头权限，
+        // 否则 WebView 的 PermissionRequest 会等到过期（详见 mediaPermissionLauncher 注释）
+        ensureMediaPermissions()
     }
 
     /** singleTask：App 已在运行时（如全屏来电页接听）通过 onNewIntent 送达深链 */
