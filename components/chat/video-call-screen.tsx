@@ -468,10 +468,9 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
             setSubtitles(prev => [...prev, { id: `ai-${Date.now()}`, role: "assistant", text: displayText }]);
 
             // 缩小为悬浮窗期间收到的回复：只静默记录文字，不播放语音
-            if (minimizedRef.current) {
-                setCallState("IDLE");
-                return;
-            }
+            // 缩小为悬浮窗期间【依然要出声】（与语音屏同一处修正）：
+            // 早先缩小态直接 return，切到别的 App 就听不到对方说话。
+            // 音频由独立 Audio 对象播放，不依赖 UI 是否渲染，缩小态照常播。
 
             setCallState("AI_SPEAKING");
 

@@ -413,11 +413,12 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             const subtitleId = `ai-${Date.now()}`;
             setSubtitles(prev => [...prev, { id: subtitleId, role: "assistant", text: displayText }]);
 
-            // 缩小为悬浮窗期间收到的回复：只静默记录文字，不播放语音
-            if (minimizedRef.current) {
-                setCallState("IDLE");
-                return;
-            }
+            // 缩小为悬浮窗期间【依然要出声】。
+            // 早先这里有一句「缩小态只记文字、不播放语音」的提前 return，
+            // 理由是"别打扰"，但对煲电话粥来说恰好反了：切到别的 App 就变成哑巴，
+            // 而打电话本来就是切出去也该听得见。放大态与缩小态走同一条 TTS 路径。
+            // （音频由独立的 Audio 对象播放，不依赖组件是否渲染 UI，所以壳内
+            //   minimized 分支 return null 也不影响出声。）
 
             // 6. TTS
             setCallState("AI_SPEAKING");

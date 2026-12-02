@@ -55,7 +55,11 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@style/Theme.FloatShell.Reply"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="adjustResize"
+            android:taskAffinity=""
+            android:launchMode="singleInstance"
+            android:noHistory="true"
+            android:finishOnTaskLaunch="true" />
 
         <receiver
             android:name=".CallActionReceiver"
