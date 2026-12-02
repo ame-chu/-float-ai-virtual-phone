@@ -687,14 +687,17 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         setTimeout(() => onEnd(), 1500);
     }, [session.id, callDuration, onEnd, stopCameraStream, clearReplyQueue]);
     // 原生浮窗点「挂断」时走同一个 handler（ref 转发，避免 effect 依赖高频变化的值）
-    useEffect(() => {
-        hangupRef.current = handleHangup;
-    }, [handleHangup]);
-
     // ── 原生系统浮窗（支柱 B）────────────────────────
     // 与语音通话同一套：壳内可用时，缩小态完全交给系统浮窗，网页小窗关掉。
     const [overlayPermissionNeeded, setOverlayPermissionNeeded] = useState(false);
     const [nativeOverlayUsable, setNativeOverlayUsable] = useState(false);
+
+    // 必须先声明再使用：放到下面会在首次渲染时踩 TDZ（Cannot access before initialization）
+    const hangupRef = useRef<() => void>(() => {});
+
+    useEffect(() => {
+        hangupRef.current = handleHangup;
+    }, [handleHangup]);
 
     useEffect(() => {
         if (!hasShellOverlay()) return;
@@ -713,7 +716,18 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         };
     }, [character.name, character.avatar, session.id]);
 
-    const hangupRef = useRef<() => void>(() => {});
+    // 从真桌面回到 App：原生 onStart 会隐藏浮窗，缩小态又不画网页小窗，
+    // 因此页面重新可见时自动恢复全屏，避免回来什么都看不到。
+    useEffect(() => {
+        if (typeof document === "undefined") return;
+        const onVisibility = () => {
+            if (document.visibilityState === "hidden") return;
+            if (minimizedRef.current && nativeOverlayUsable) onRestore?.();
+        };
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => document.removeEventListener("visibilitychange", onVisibility);
+    }, [nativeOverlayUsable, onRestore]);
+
     useEffect(() => {
         return subscribeShellOverlayEvents((event) => {
             if (event.action === "restore") {

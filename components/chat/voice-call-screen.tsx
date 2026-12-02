@@ -518,12 +518,20 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
         () => typeof document === "undefined" || document.visibilityState !== "hidden",
     );
 
+    // 从真桌面回到 App 时：原生 onStart 会把浮窗隐藏，而缩小态又不画网页小窗，
+    // 两条都不显示 = 用户回到 App 看不到通话。所以页面重新可见时自动恢复全屏。
     useEffect(() => {
         if (typeof document === "undefined") return;
-        const onVisibility = () => setPageVisible(document.visibilityState !== "hidden");
+        const onVisibility = () => {
+            const visible = document.visibilityState !== "hidden";
+            setPageVisible(visible);
+            if (visible && minimizedRef.current && nativeOverlayUsable) {
+                onRestore?.();
+            }
+        };
         document.addEventListener("visibilitychange", onVisibility);
         return () => document.removeEventListener("visibilitychange", onVisibility);
-    }, []);
+    }, [nativeOverlayUsable, onRestore]);
 
     useEffect(() => {
         if (!hasShellOverlay()) return;
