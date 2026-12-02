@@ -68,8 +68,11 @@ export type ActiveCallRecording = {
 export async function startCallRecording(): Promise<ActiveCallRecording> {
     if (!isCallRecordingSupported()) throw new Error("当前环境不支持录音");
 
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => {
-        throw new Error("麦克风权限被拒绝或不可用");
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch((error: unknown) => {
+        // 保留真实错误名：NotAllowedError=系统/WebView 层未放行，NotReadableError=取不到
+        // 音频流（设备被占用），NotFoundError=无可用设备。压成一句话会让这类问题无从定位。
+        const name = error instanceof Error && error.name ? error.name : "UnknownError";
+        throw new Error(`麦克风权限被拒绝或不可用（${name}）`);
     });
 
     // 优先 opus：体积小、转写接口普遍支持

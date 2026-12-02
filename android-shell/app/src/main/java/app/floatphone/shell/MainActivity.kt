@@ -36,7 +36,7 @@ class MainActivity : AppCompatActivity() {
     companion object {
         val SITE_URL: String = BuildConfig.SITE_URL
         // 与 build.gradle 的 versionName 保持一致，方便在网页里确认装的是哪个壳版本
-        const val VERSION = "1.2.3"
+        const val VERSION = "1.2.4"
         /** 来电接听等场景的站内深链（必须以 SITE_URL 开头，否则忽略） */
         const val EXTRA_OPEN_URL = "open_url"
     }
@@ -107,6 +107,10 @@ class MainActivity : AppCompatActivity() {
         // 音量键默认调媒体流：WebView 里的语音条/TTS 都走媒体流播放，
         // 不设的话短音频没在播时按键调的是铃声，用户感觉"音量键无效、声音巨大"
         volumeControlStream = AudioManager.STREAM_MUSIC
+
+        // 仅 debug 构建开启 WebView 远程调试：电脑 Chrome 的 chrome://inspect 可直连
+        // 壳内页面，看 console 与 getUserMedia 的真实报错（正式包不开，避免暴露调试接口）。
+        if (BuildConfig.DEBUG) WebView.setWebContentsDebuggingEnabled(true)
 
         webView = WebView(this)
         setContentView(webView)
