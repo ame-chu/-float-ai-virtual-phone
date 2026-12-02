@@ -677,6 +677,20 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
         setTimeout(() => onEnd(), 1500);
     }, [session.id, callDuration, onEnd, stopCameraStream, clearReplyQueue]);
 
+    // 原生浮窗目前只接了语音通话；视频这边保持 false，
+    // 网页小窗照常渲染（不影响功能，只是切到后台时没有原生窗）。
+    const nativeOverlayUsable = false;
+    // 页面是否可见：切到后台时 WebView 页面不可见
+    const [pageVisible, setPageVisible] = useState(
+        () => typeof document === "undefined" || document.visibilityState !== "hidden",
+    );
+    useEffect(() => {
+        if (typeof document === "undefined") return;
+        const onVisibility = () => setPageVisible(document.visibilityState !== "hidden");
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => document.removeEventListener("visibilitychange", onVisibility);
+    }, []);
+
     // 通话音频会话 + 卸载兜底：不经挂断键退出时释放识别与在途播放，
     // 防止识别自动重启循环在后台无限自我重启、麦克风永不归还（详见 voice-call-screen）。
     useEffect(() => {
@@ -692,6 +706,8 @@ export function VideoCallScreen({ session, character, onEnd, onConnect, initiato
     // ── Render ──────────────────────────────────────
 
     if (minimized) {
+        // 页面被切到后台时由原生浮窗接管，这里不再画网页小窗，避免回到 App 看到两个窗
+        if (nativeOverlayUsable && !pageVisible) return null;
         const miniWindow = (
             <button
                 type="button"

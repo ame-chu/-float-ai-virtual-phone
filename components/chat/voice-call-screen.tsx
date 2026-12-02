@@ -511,6 +511,19 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     // ── 原生系统浮窗（支柱 B）────────────────────────
     // 只在原生壳里生效；浏览器里 hasShellOverlay() 为 false，整段静默降级。
     const [overlayPermissionNeeded, setOverlayPermissionNeeded] = useState(false);
+    // 原生浮窗可用且权限已开：此时「切到后台」由原生接管，网页小窗要退让，避免两个窗叠着
+    const [nativeOverlayUsable, setNativeOverlayUsable] = useState(false);
+    // 页面是否可见：切到后台（真桌面 / 别的 App）时 WebView 页面不可见
+    const [pageVisible, setPageVisible] = useState(
+        () => typeof document === "undefined" || document.visibilityState !== "hidden",
+    );
+
+    useEffect(() => {
+        if (typeof document === "undefined") return;
+        const onVisibility = () => setPageVisible(document.visibilityState !== "hidden");
+        document.addEventListener("visibilitychange", onVisibility);
+        return () => document.removeEventListener("visibilitychange", onVisibility);
+    }, []);
 
     useEffect(() => {
         if (!hasShellOverlay()) return;
@@ -524,8 +537,10 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
             elapsedSeconds: 0,
         });
         setOverlayPermissionNeeded(!ok);
+        setNativeOverlayUsable(ok);
         return () => {
             stopShellOverlay();
+            setNativeOverlayUsable(false);
         };
     }, [character.name, character.avatar, session.id]);
 
@@ -759,6 +774,9 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     // ── Render ──────────────────────────────────────
 
     if (minimized) {
+        // 页面被切到后台时，原生浮窗会顶上来；此时不能再画网页小窗，否则回到 App 会看到两个。
+        // 原生不可用时（浏览器里）没有这个问题，照常渲染。
+        if (nativeOverlayUsable && !pageVisible) return null;
         const miniWindow = (
             <button
                 type="button"

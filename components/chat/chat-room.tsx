@@ -1133,9 +1133,14 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     // 这里只把「有一通电话正在进行」这件事告诉全局：桌面壳据此保持本组件挂载，
     // 于是切到别的 App、返回桌面时通话不会被卸载。
     // 之所以不直接改成常驻层渲染，是为了先拿到收益、又不破坏现有通话实现（可随时回退）。
+    // 本实例是否真的发起过通话：只有发起过，才允许在「关掉」时去结束全局通话。
+    // 否则组件一旦被重建（本地 state 复位成未在通话），effect 首次运行就会误杀正在进行的通话。
+    const callStartedHereRef = useRef(false);
+
     useEffect(() => {
         if (showVoiceCall || showVideoCall) {
             const isVideo = showVideoCall;
+            callStartedHereRef.current = true;
             startCall({
                 sessionId: session.id,
                 characterId: session.contactId,
@@ -1149,18 +1154,19 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             else restoreCall();
             return;
         }
-        // 两个都关了：如果全局记录的是本会话这一路，就结束它
-        if (hasActiveCall() && isCallActiveForSession(session.id)) {
-            endCall();
+        // 只有「本实例发起过的通话被关掉」才结束全局通话
+        if (callStartedHereRef.current) {
+            callStartedHereRef.current = false;
+            if (hasActiveCall() && isCallActiveForSession(session.id)) {
+                endCall();
+            }
         }
     }, [showVoiceCall, showVideoCall, callMinimized, callInitiator, callInitiatorName, session.id, session.contactId]);
 
-    // 本会话被卸载（用户真的关掉了聊天）时，兜底结束它名下的通话
-    useEffect(() => () => {
-        if (hasActiveCall() && isCallActiveForSession(session.id)) {
-            endCall();
-        }
-    }, [session.id]);
+    // 注意：这里刻意不写「卸载时结束通话」的兜底。
+    // 聊天 App 现在会在通话中隐藏挂载（display:none），但一旦因任何原因被重建，
+    // 通话屏的 state 会重置成「未在通话」，这条兜底就会把正在进行的全局通话误结束——
+    // 表现为「切个界面电话就挂断」。结束通话只由显式挂断路径负责。
     const [userIdentity, setUserIdentity] = useState<UserIdentity | null>(null);
     const [enterToSendEnabled, setEnterToSendEnabled] = useState(() => loadChatAppSettings().enterToSendEnabled === true);
 
