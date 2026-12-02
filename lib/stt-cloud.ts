@@ -68,8 +68,23 @@ export type ActiveCallRecording = {
 export async function startCallRecording(): Promise<ActiveCallRecording> {
     if (!isCallRecordingSupported()) throw new Error("当前环境不支持录音");
 
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => {
-        throw new Error("麦克风权限被拒绝或不可用");
+    // 失败原因要带原始错误名：以前所有失败都压成「权限被拒绝或不可用」一句，
+    // 分不清是系统拒绝、麦克风被别的应用占用，还是页面不在安全上下文。
+    // 按住说话弹窗里会直接显示这句，方便用户和我们一眼定位。
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch((err: unknown) => {
+        const name = err instanceof DOMException
+            ? err.name
+            : err instanceof Error
+                ? (err.name || err.message)
+                : String(err);
+        const hint = name === "NotAllowedError" ? "系统或页面拒绝了录音权限"
+            : name === "NotFoundError" || name === "DevicesNotFoundError" ? "没有找到可用的麦克风"
+            : name === "NotReadableError" || name === "TrackStartError" ? "麦克风正被其他应用占用"
+            : name === "SecurityError" ? "当前页面不是安全上下文（需 https 或 localhost）"
+            : name === "AbortError" ? "录音被系统中断"
+            : name === "OverconstrainedError" ? "当前麦克风不满足录音参数"
+            : "未知原因";
+        throw new Error(`麦克风不可用：${name}（${hint}）`);
     });
 
     // 优先 opus：体积小、转写接口普遍支持
