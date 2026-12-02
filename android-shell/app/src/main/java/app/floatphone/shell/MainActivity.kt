@@ -36,13 +36,16 @@ class MainActivity : AppCompatActivity() {
     companion object {
         val SITE_URL: String = BuildConfig.SITE_URL
         // 与 build.gradle 的 versionName 保持一致，方便在网页里确认装的是哪个壳版本
-        const val VERSION = "1.2.5"
+        const val VERSION = "1.2.6"
         /** 来电接听等场景的站内深链（必须以 SITE_URL 开头，否则忽略） */
         const val EXTRA_OPEN_URL = "open_url"
     }
 
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+
+    /** 排障用：最后一次 onPermissionRequest 的实况（网页侧可通过 AndroidShell.getMediaDebugInfo 读取） */
+    private var lastPermissionEvent: String = "（本次启动还没收到过网页的权限请求）"
 
     private val fileChooserLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -150,16 +153,29 @@ class MainActivity : AppCompatActivity() {
         webView.webChromeClient = object : WebChromeClient() {
             override fun onPermissionRequest(request: android.webkit.PermissionRequest) {
                 val supported = request.resources.filter { webResourcePermissions(it).isNotEmpty() }
-                if (supported.isEmpty()) { runCatching { request.deny() }; return }
+                val origin = runCatching { request.origin.toString() }.getOrDefault("?")
+                if (supported.isEmpty()) {
+                    lastPermissionEvent = "收到请求但无匹配资源 resources=${request.resources.joinToString()} origin=$origin → deny"
+                    runCatching { request.deny() }
+                    return
+                }
                 val missing = supported.flatMap { webResourcePermissions(it) }
                     .distinct()
                     .filter { ContextCompat.checkSelfPermission(this@MainActivity, it) != PackageManager.PERMISSION_GRANTED }
                 if (missing.isEmpty()) {
                     // 正常路径：启动时 ensureMediaPermissions() 已拿到系统权限，这里零延迟直授
-                    runCatching { request.grant(supported.toTypedArray()) }
-                        .onFailure { Toast.makeText(this@MainActivity, "麦克风授权失败，请重开 App 再试", Toast.LENGTH_LONG).show() }
+                    val grantError = runCatching { request.grant(supported.toTypedArray()) }.exceptionOrNull()
+                    lastPermissionEvent = if (grantError == null) {
+                        "系统权限已授予 → grant(${supported.joinToString()}) origin=$origin"
+                    } else {
+                        "系统权限已授予但 grant 抛错：${grantError.javaClass.simpleName}: ${grantError.message} origin=$origin"
+                    }
+                    if (grantError != null) {
+                        Toast.makeText(this@MainActivity, "麦克风授权失败，请重开 App 再试", Toast.LENGTH_LONG).show()
+                    }
                     return
                 }
+                lastPermissionEvent = "系统权限未授予 missing=${missing.joinToString()} origin=$origin → deny 并申请系统权限"
                 // 系统权限还没给（用户首次安装、或在设置里撤销过）。
                 // 这里【绝不能】把 request 存起来等系统弹窗：它几秒后就失效，
                 // 用户点完「允许」再 grant 是无效的，页面拿到的仍是拒绝。
@@ -299,6 +315,23 @@ class MainActivity : AppCompatActivity() {
     inner class ShellBridge {
         @JavascriptInterface
         fun getVersion(): String = VERSION
+
+        /**
+         * 麦克风排障：页面拿不到麦克风时，先看这里断在哪一环。
+         * recordAudio / camera：系统运行时权限是否真的已授予；
+         * lastPermissionEvent：最后一次 onPermissionRequest 走了哪条分支（grant / deny / 未收到）。
+         */
+        @JavascriptInterface
+        fun getMediaDebugInfo(): String = runCatching {
+            fun granted(permission: String): Boolean =
+                ContextCompat.checkSelfPermission(this@MainActivity, permission) == PackageManager.PERMISSION_GRANTED
+            org.json.JSONObject()
+                .put("version", VERSION)
+                .put("recordAudio", granted(Manifest.permission.RECORD_AUDIO))
+                .put("camera", granted(Manifest.permission.CAMERA))
+                .put("lastPermissionEvent", lastPermissionEvent)
+                .toString()
+        }.getOrDefault("{}")
 
         /** 打开本应用的系统设置页（引导用户关电池限制、开自启动）。 */
         @JavascriptInterface
