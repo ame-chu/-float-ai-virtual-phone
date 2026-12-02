@@ -346,40 +346,8 @@ class CallOverlayService : Service() {
         running = true
         liveInstance = this
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        // 顺序绝不能反：Android 8+ 的 startForeground 会校验通知渠道，
-        // 渠道不存在时抛 RuntimeException("Bad notification for startForeground:
-        // invalid channel for service notification")，直接把这个进程打死——
-        // 用户看到的现象就是「一按语音通话 App 就闪退」。而闪退发生在
-        // startForeground 这一行，后面的 ensureChannel 根本没机会执行，
-        // 于是渠道永远建不出来，每次按都崩。PushService 一直是先建渠道再
-        // startForeground，这里当初写反了。
+        startForeground(NOTIFICATION_ID, buildNotification())
         ensureChannel()
-        startForegroundSafely()
-    }
-
-    /**
-     * 起前台服务。除了渠道缺失，Android 12+ 还可能在系统判定「后台启动」
-     * 时抛 ForegroundServiceStartNotAllowedException；一并兜住，不让它连累 App。
-     */
-    private fun startForegroundSafely() {
-        try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    buildNotification(),
-                    android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, buildNotification())
-            }
-        } catch (err: Throwable) {
-            lastError = "startForeground: ${err.javaClass.simpleName}: ${err.message}"
-            // 服务没立起来就不该留着实例：否则 liveInstance 非空、窗口却永远建不出来，
-            // 后续 show/hide 全在操作一个空壳。
-            running = false
-            if (liveInstance === this) liveInstance = null
-            stopSelf()
-        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

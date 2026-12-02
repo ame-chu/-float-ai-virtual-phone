@@ -64,74 +64,13 @@ export type ActiveCallRecording = {
     cancel: () => void;
 };
 
-// ── 麦克风请求：壳内必须重试 ──────────────────────────
-//
-// 安卓壳（FloatShell）里第一次 getUserMedia 一定会被拒，但这不代表系统拒绝了用户：
-// android-shell/MainActivity.kt 的 onPermissionRequest 是【先 deny 本次请求，再去弹
-// 系统权限窗】——因为 WebView 的 PermissionRequest 只有几秒寿命，等用户在系统弹窗上
-// 点完「允许」再 grant 早就失效了。壳的设计是：deny → 弹窗 → 用户允许 →
-// 【页面自己再请求一次】→ 这次权限已就绪，走「缺失为空 → 立即 grant」的零延迟分支。
-//
-// 但页面侧以前只请求一次就判死，于是必现「弹窗弹了、也点了允许、还是提示不行」。
-// 这里补上重试：只在壳环境、且错误是 NotAllowedError 时重试，给用户留足点按时间。
-
-/** 壳环境的判定与壳自身的 UA 标记一致（MainActivity 会追加 FloatShell/<版本>）。 */
-function isFloatShellEnvironment(): boolean {
-    return typeof navigator !== "undefined" && navigator.userAgent.includes("FloatShell/");
-}
-
-/** 壳内重试间隔：累计约 15 秒，覆盖「用户在系统弹窗上思考一下」的耗时。 */
-const SHELL_MIC_RETRY_DELAYS_MS = [1200, 2000, 3000, 4000, 5000];
-
-function sleep(ms: number): Promise<void> {
-    return new Promise(resolve => window.setTimeout(resolve, ms));
-}
-
-function microphoneErrorName(err: unknown): string {
-    if (err instanceof DOMException) return err.name;
-    if (err instanceof Error) return err.name || err.message;
-    return String(err);
-}
-
-function describeMicrophoneError(name: string): string {
-    if (name === "NotAllowedError") return "系统或页面拒绝了录音权限";
-    if (name === "NotFoundError" || name === "DevicesNotFoundError") return "没有找到可用的麦克风";
-    if (name === "NotReadableError" || name === "TrackStartError") return "麦克风正被其他应用占用";
-    if (name === "SecurityError") return "当前页面不是安全上下文（需 https 或 localhost）";
-    if (name === "AbortError") return "录音被系统中断";
-    if (name === "OverconstrainedError") return "当前麦克风不满足录音参数";
-    return "未知原因";
-}
-
-/**
- * 请求麦克风；壳内遇到 NotAllowedError 会按间隔重试。
- * 失败时抛出带原始错误名的中文错误（按住说话那行小字会直接显示）。
- */
-async function requestAudioStream(): Promise<MediaStream> {
-    const maxAttempts = isFloatShellEnvironment() ? SHELL_MIC_RETRY_DELAYS_MS.length + 1 : 1;
-    let lastError: unknown = null;
-
-    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-        if (attempt > 0) await sleep(SHELL_MIC_RETRY_DELAYS_MS[attempt - 1]);
-        try {
-            return await navigator.mediaDevices.getUserMedia({ audio: true });
-        } catch (err) {
-            lastError = err;
-            // 只有「被拒绝」才有意义重试：壳的首次 deny 就是这一种。
-            // 找不到设备、被占用、非安全上下文等重试也不会好，立刻失败更快。
-            if (microphoneErrorName(err) !== "NotAllowedError") break;
-        }
-    }
-
-    const name = microphoneErrorName(lastError);
-    throw new Error(`麦克风不可用：${name}（${describeMicrophoneError(name)}）`);
-}
-
 /** 按下开始录音。resolve 时麦克风已经在录；权限被拒等失败会 reject。 */
 export async function startCallRecording(): Promise<ActiveCallRecording> {
     if (!isCallRecordingSupported()) throw new Error("当前环境不支持录音");
 
-    const stream = await requestAudioStream();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => {
+        throw new Error("麦克风权限被拒绝或不可用");
+    });
 
     // 优先 opus：体积小、转写接口普遍支持
     const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"]

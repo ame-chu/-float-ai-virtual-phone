@@ -50,10 +50,6 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
     const startedAtRef = useRef(0);
     const startingRef = useRef(false);
     const mountedRef = useRef(true);
-    // 手指是否还按着。壳内首次请求麦克风会先弹系统权限窗，用户点「允许」时
-    // 往往早就松手了——这时录音才刚开始，必须立刻取消，否则它会一直录到
-    // 60 秒兜底上限，界面卡在「录音中」，用户以为坏了。
-    const pressedRef = useRef(false);
     const optionsRef = useRef(options);
     optionsRef.current = options;
 
@@ -82,13 +78,6 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
             const recording = await startCallRecording();
             startingRef.current = false;
             if (!mountedRef.current) { recording.cancel(); return; }
-            // 等权限期间用户已经松手（壳内首次授权必然如此）：这次录音作废，
-            // 提示他再按一次，而不是留下一个没人松手的幽灵录音。
-            if (!pressedRef.current) {
-                recording.cancel();
-                fail("麦克风已就绪，请重新按住说话");
-                return;
-            }
             recordingRef.current = recording;
             startedAtRef.current = Date.now();
             setRecState("recording");
@@ -135,18 +124,15 @@ export function useHoldToTalk(options: HoldToTalkOptions): HoldToTalkHandle {
         pressHandlers: {
             onPointerDown: (e) => {
                 e.preventDefault();
-                pressedRef.current = true;
                 try { (e.target as HTMLElement).setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
                 void handlePress();
             },
             onPointerUp: (e) => {
                 e.preventDefault();
-                pressedRef.current = false;
                 void handleRelease();
             },
             onPointerCancel: (e) => {
                 e.preventDefault();
-                pressedRef.current = false;
                 void handleRelease();
             },
             onContextMenu: (e) => { e.preventDefault(); },
