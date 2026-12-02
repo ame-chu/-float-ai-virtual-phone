@@ -8,6 +8,12 @@ import {
     saveCallAutoChatConfig,
     type CallAutoChatConfig,
 } from "@/lib/call-auto-chat";
+import {
+    hasShellHeartbeat,
+    startShellHeartbeat,
+    stopShellHeartbeat,
+    onShellHeartbeat,
+} from "@/lib/shell-call-overlay";
 
 /**
  * 自动搭话运行时（docs/call-feature-porting-guide.md 坑 17）
@@ -107,6 +113,20 @@ export function useCallAutoChat({
         backoffRef.current = Math.min(MAX_BACKOFF_MULTIPLIER, backoffRef.current * 2);
     }, []);
 
+    /** 真正触发一轮自动搭话（网页定时器与原生心跳共用同一个入口） */
+    const fire = useCallback(() => {
+        const current = configRef.current;
+        if (!current.enabled) return;
+        if (current.maxTurns > 0 && spokenRef.current >= current.maxTurns) return;
+        spokenRef.current += 1;
+        setSpokenCount(spokenRef.current);
+        triggerRef.current();
+    }, []);
+    const fireRef = useRef(fire);
+    useEffect(() => {
+        fireRef.current = fire;
+    }, [fire]);
+
     // 排下一轮：只有空闲、且没有被小窗暂停、且没到条数上限时才排
     useEffect(() => {
         const active = config.enabled
@@ -116,29 +136,47 @@ export function useCallAutoChat({
 
         if (!active) {
             clearTimer();
+            // 通知原生停掉心跳，避免它还在后台空转
+            if (hasShellHeartbeat()) stopShellHeartbeat();
             return;
         }
-        // 已经有计时器在等就不重排（否则每次 callState 抖动都会重置等待时间，永远等不到）
-        if (timerRef.current) return;
 
         const base = randomBetween(config.minSeconds, config.maxSeconds);
         const waitMs = base * backoffRef.current * 1000;
 
+        // 心跳搬到原生（坑 15）：App 退到后台后网页的 setInterval 会被节流甚至冻结，
+        // 「挂着也一直聊」就失效了。壳内改为让前台服务的线程按时派发 tick。
+        if (hasShellHeartbeat()) {
+            const reduceMotion = waitMs / 1000;
+            startShellHeartbeat({
+                intervalSeconds: Math.max(1, Math.round(reduceMotion)),
+                maxTicks: config.maxTurns > 0 ? Math.max(0, config.maxTurns - spokenRef.current) : 0,
+            });
+            return;
+        }
+
+        // 浏览器里没有原生心跳，退回网页定时器
+        if (timerRef.current) return;
         timerRef.current = setTimeout(() => {
             timerRef.current = null;
-            // 触发前再校验一次：等待期间用户可能开了口、挂了电话或关了开关
-            const current = configRef.current;
-            if (!current.enabled) return;
-            spokenRef.current += 1;
-            setSpokenCount(spokenRef.current);
-            triggerRef.current();
+            fireRef.current();
         }, waitMs);
 
         return clearTimer;
     }, [clearTimer, callState, idleState, minimized, config]);
 
+    // 原生心跳：收到 tick 就触发一轮（与网页定时器走同一个 fire 入口）
+    useEffect(() => {
+        return onShellHeartbeat(() => fireRef.current());
+    }, []);
+
     // 挂断时清计时器（callState 离开 idle 已经会清，这里兜住组件卸载）
-    useEffect(() => clearTimer, [clearTimer]);
+    useEffect(() => {
+        return () => {
+            clearTimer();
+            if (hasShellHeartbeat()) stopShellHeartbeat();
+        };
+    }, [clearTimer]);
 
     return { config, spokenCount, setEnabled, notifyUserSpoke, notifyTurnResult };
 }

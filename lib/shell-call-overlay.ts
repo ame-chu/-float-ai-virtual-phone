@@ -18,7 +18,9 @@ export type ShellOverlayAction =
     | "needPermission"
     | "foregroundApp"
     /** App 回到前台（由 MainActivity.onStart 主动派发，比 visibilitychange 可靠） */
-    | "hostForeground";
+    | "hostForeground"
+    /** 自动搭话心跳：原生按间隔派发，驱动页面主动开口（坑 15） */
+    | "tick";
 
 export type ShellOverlayEvent = {
     action: ShellOverlayAction;
@@ -164,6 +166,54 @@ export function getShellOverlayDebugInfo(): ShellOverlayDebugInfo | null {
     } catch {
         return null;
     }
+}
+
+// ── 自动搭话心跳（坑 15）──────────────────────────────
+//
+// 网页的 setInterval 在 App 退到后台后会被系统节流甚至冻结，
+// 「挂着也一直聊」在源头上就失效。所以心跳搬到原生前台服务的线程里，
+// 由它按间隔派发 tick 事件来驱动页面。
+
+type AndroidShellHeartbeat = {
+    startAutoChatHeartbeat?: (intervalSeconds: number, maxTicks: number) => void;
+    stopAutoChatHeartbeat?: () => void;
+};
+
+function heartbeatBridge(): AndroidShellHeartbeat | null {
+    if (typeof window === "undefined") return null;
+    return (window as unknown as { AndroidShell?: AndroidShellHeartbeat }).AndroidShell ?? null;
+}
+
+/** 原生心跳是否可用（壳内且版本支持）；不可用时调用方退回网页定时器 */
+export function hasShellHeartbeat(): boolean {
+    return typeof heartbeatBridge()?.startAutoChatHeartbeat === "function";
+}
+
+/**
+ * 启动原生心跳。
+ * @param intervalSeconds 间隔秒数（调用方已算好随机值）
+ * @param maxTicks 最多触发几次，0 = 不限（对应「条数上限」）
+ */
+export function startShellHeartbeat(input: { intervalSeconds: number; maxTicks: number }): void {
+    try {
+        heartbeatBridge()?.startAutoChatHeartbeat?.(
+            Math.max(1, Math.floor(input.intervalSeconds)),
+            Math.max(0, Math.floor(input.maxTicks)),
+        );
+    } catch { /* 忽略 */ }
+}
+
+export function stopShellHeartbeat(): void {
+    try {
+        heartbeatBridge()?.stopAutoChatHeartbeat?.();
+    } catch { /* 忽略 */ }
+}
+
+/** 订阅原生心跳 tick */
+export function onShellHeartbeat(handler: () => void): () => void {
+    return subscribeShellOverlayEvents((event) => {
+        if (event.action === "tick") handler();
+    });
 }
 
 /** 订阅原生派发的浮窗事件；返回取消订阅函数 */

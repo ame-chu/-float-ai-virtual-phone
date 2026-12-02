@@ -350,8 +350,22 @@ class MainActivity : AppCompatActivity() {
         fun getOverlayDebugInfo(): String =
             runCatching { CallOverlayService.debugInfo(this@MainActivity) }.getOrDefault("{}")
 
+        /**
+         * 自动搭话心跳（坑 15）：网页的 setInterval 在后台会被冻结，
+         * 所以由前台服务的线程按间隔派发 tick 驱动页面。
+         */
+        @JavascriptInterface
+        fun startAutoChatHeartbeat(intervalSeconds: Int, maxTicks: Int) {
+            CallOverlayService.startHeartbeat(this@MainActivity, intervalSeconds, maxTicks)
+        }
+
+        @JavascriptInterface
+        fun stopAutoChatHeartbeat() {
+            CallOverlayService.stopHeartbeat(this@MainActivity)
+        }
+
         /** 用户授权后已经运行的进程不会自动感知，页面重新可见时重查一次（坑 18） */
         @JavascriptInterface
-        fun getOverlayVersion(): String = "1"
+        fun getOverlayVersion(): String = "2"
     }
 }

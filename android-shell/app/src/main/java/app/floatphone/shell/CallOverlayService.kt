@@ -56,6 +56,10 @@ class CallOverlayService : Service() {
         private const val ACTION_SHOW = "app.floatphone.shell.CALL_OVERLAY_SHOW"
         private const val ACTION_HIDE = "app.floatphone.shell.CALL_OVERLAY_HIDE"
         private const val ACTION_STOP = "app.floatphone.shell.CALL_OVERLAY_STOP"
+        private const val ACTION_HEARTBEAT_START = "app.floatphone.shell.CALL_HEARTBEAT_START"
+        private const val ACTION_HEARTBEAT_STOP = "app.floatphone.shell.CALL_HEARTBEAT_STOP"
+        private const val EXTRA_HEARTBEAT_INTERVAL = "heartbeatInterval"
+        private const val EXTRA_HEARTBEAT_MAX = "heartbeatMax"
 
         private const val EXTRA_NAME = "name"
         private const val EXTRA_AVATAR_PATH = "avatarPath"
@@ -128,6 +132,25 @@ class CallOverlayService : Service() {
             }
             runCatching {
                 context.startService(Intent(context, CallOverlayService::class.java).apply { action = ACTION_HIDE })
+            }
+        }
+
+        /** 启动自动搭话心跳（坑 15）：间隔与次数由网页算好后传进来 */
+        fun startHeartbeat(context: Context, intervalSeconds: Int, maxTicks: Int) {
+            runCatching {
+                context.startService(Intent(context, CallOverlayService::class.java).apply {
+                    action = ACTION_HEARTBEAT_START
+                    putExtra(EXTRA_HEARTBEAT_INTERVAL, intervalSeconds)
+                    putExtra(EXTRA_HEARTBEAT_MAX, maxTicks)
+                })
+            }
+        }
+
+        fun stopHeartbeat(context: Context) {
+            runCatching {
+                context.startService(Intent(context, CallOverlayService::class.java).apply {
+                    action = ACTION_HEARTBEAT_STOP
+                })
             }
         }
 
@@ -208,6 +231,96 @@ class CallOverlayService : Service() {
     private var callId: String = ""
     private var avatarPath: String = ""
 
+    /**
+     * 时长按「墙钟」推算（坑 14）：网页把已通话秒数传过来时记一个基准点，
+     * 之后每秒用 now - 基准 算出当前秒数。App 退后台、线程被节流都不影响正确性。
+     */
+    private var baseElapsedSeconds: Int = 0
+    private var baseAtMillis: Long = 0
+    private var ticker: Runnable? = null
+
+    private fun currentElapsedSeconds(): Int {
+        if (baseAtMillis == 0L) return baseElapsedSeconds
+        return baseElapsedSeconds + ((System.currentTimeMillis() - baseAtMillis) / 1000).toInt()
+    }
+
+    private fun applyElapsed(elapsedSeconds: Int) {
+        // 只前进不后退：页面被冻结时上报的可能是旧值，无条件覆盖会把时长往回拽
+        if (elapsedSeconds >= currentElapsedSeconds()) {
+            baseElapsedSeconds = elapsedSeconds
+            baseAtMillis = System.currentTimeMillis()
+        }
+    }
+
+    private fun formatElapsed(seconds: Int): String {
+        val m = seconds / 60
+        val s = seconds % 60
+        return "%02d:%02d".format(m, s)
+    }
+
+    private fun startTicker() {
+        if (ticker != null) return
+        val runnable = object : Runnable {
+            override fun run() {
+                refreshElapsedText()
+                handler.postDelayed(this, 1000)
+            }
+        }
+        ticker = runnable
+        handler.post(runnable)
+    }
+
+    private fun stopTicker() {
+        ticker?.let { handler.removeCallbacks(it) }
+        ticker = null
+    }
+
+    private fun refreshElapsedText() {
+        val elapsed = currentElapsedSeconds()
+        val prefix = if (callMeta.isNotEmpty()) "$callMeta · " else ""
+        metaView?.text = prefix + formatElapsed(elapsed)
+        runCatching {
+            val manager = getSystemService(NotificationManager::class.java)
+            manager?.notify(NOTIFICATION_ID, buildNotification())
+        }
+    }
+
+    // ── 自动搭话心跳（坑 15）─────────────────────────────
+    // 网页的 setInterval 在 App 退到后台后会被节流甚至冻结，
+    // 「挂着也一直聊」就失效了。心跳放在前台服务的线程里，由它派发 tick 驱动页面。
+    private var heartbeat: Runnable? = null
+    private var heartbeatTicks = 0
+    private var heartbeatMax = 0
+
+    private fun startHeartbeat(intervalSeconds: Int, maxTicks: Int) {
+        stopHeartbeat()
+        heartbeatTicks = 0
+        heartbeatMax = maxTicks
+        val intervalMs = intervalSeconds.coerceAtLeast(1) * 1000L
+        val runnable = object : Runnable {
+            override fun run() {
+                if (heartbeatMax > 0 && heartbeatTicks >= heartbeatMax) {
+                    heartbeat = null
+                    return
+                }
+                heartbeatTicks += 1
+                ShellBus.dispatchOverlayEvent(
+                    "tick",
+                    JSONObject().put("callId", callId).put("index", heartbeatTicks),
+                )
+                handler.postDelayed(this, intervalMs)
+            }
+        }
+        heartbeat = runnable
+        handler.postDelayed(runnable, intervalMs)
+    }
+
+    private fun stopHeartbeat() {
+        heartbeat?.let { handler.removeCallbacks(it) }
+        heartbeat = null
+        heartbeatTicks = 0
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -226,10 +339,18 @@ class CallOverlayService : Service() {
                 // 预热：此刻 App 在前台，窗口先建出来藏着（坑 2）
                 ensureOverlay()
                 setOverlayVisible(false)
+                startTicker()
             }
             ACTION_SHOW -> setOverlayVisible(true)
             ACTION_HIDE -> setOverlayVisible(false)
             ACTION_STOP -> teardown()
+            ACTION_HEARTBEAT_START -> {
+                startHeartbeat(
+                    intent.getIntExtra(EXTRA_HEARTBEAT_INTERVAL, 0),
+                    intent.getIntExtra(EXTRA_HEARTBEAT_MAX, 0),
+                )
+            }
+            ACTION_HEARTBEAT_STOP -> stopHeartbeat()
             else -> ensureOverlay()
         }
         return START_STICKY
@@ -238,6 +359,8 @@ class CallOverlayService : Service() {
     override fun onDestroy() {
         running = false
         if (liveInstance === this) liveInstance = null
+        stopTicker()
+        stopHeartbeat()
         removeOverlay()
         super.onDestroy()
     }
@@ -247,6 +370,9 @@ class CallOverlayService : Service() {
         intent.getStringExtra(EXTRA_META)?.let { callMeta = it }
         intent.getStringExtra(EXTRA_CALL_ID)?.let { callId = it }
         intent.getStringExtra(EXTRA_AVATAR_PATH)?.let { avatarPath = it }
+        if (intent.hasExtra(EXTRA_ELAPSED)) {
+            applyElapsed(intent.getIntExtra(EXTRA_ELAPSED, 0))
+        }
     }
 
     private fun ensureChannel() {
