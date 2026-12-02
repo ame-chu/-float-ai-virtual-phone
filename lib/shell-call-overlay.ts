@@ -20,7 +20,14 @@ export type ShellOverlayAction =
     /** App 回到前台（由 MainActivity.onStart 主动派发，比 visibilitychange 可靠） */
     | "hostForeground"
     /** 自动搭话心跳：原生按间隔派发，驱动页面主动开口（坑 15） */
-    | "tick";
+    | "tick"
+    /**
+     * 壳内部收到网页的麦克风/摄像头请求、但系统权限还没给，已拒掉本次请求
+     * 并弹系统授权窗（MainActivity.onPermissionRequest）。带 resources 字段。
+     * 注意：它是在弹窗【刚弹出】时派发的，此时权限还没授予——页面要拿到麦克风
+     * 仍需在用户点「允许」后再请求一次（stt-cloud 的壳内重试会自行覆盖这段）。
+     */
+    | "mediaPermission";
 
 export type ShellOverlayEvent = {
     action: ShellOverlayAction;
