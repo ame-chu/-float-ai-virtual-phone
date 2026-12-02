@@ -774,9 +774,11 @@ export function VoiceCallScreen({ session, character, onEnd, onConnect, initiato
     // ── Render ──────────────────────────────────────
 
     if (minimized) {
-        // 页面被切到后台时，原生浮窗会顶上来；此时不能再画网页小窗，否则回到 App 会看到两个。
-        // 原生不可用时（浏览器里）没有这个问题，照常渲染。
-        if (nativeOverlayUsable && !pageVisible) return null;
+        // 只用系统真悬浮窗：原生可用时，网页小窗一个都不画。
+        // 之前按 pageVisible 判断是错的——在小手机内部缩成小窗时页面仍然可见，
+        // 于是网页小窗和原生浮窗同时出现，用户看到两个。
+        // 浏览器里 nativeOverlayUsable 恒为 false，仍走下面的网页小窗。
+        if (nativeOverlayUsable) return null;
         const miniWindow = (
             <button
                 type="button"
