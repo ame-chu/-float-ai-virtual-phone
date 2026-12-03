@@ -9,6 +9,7 @@ import android.content.Intent
 import android.graphics.PixelFormat
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -22,8 +23,14 @@ import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * 通话系统浮窗：前台服务 + WindowManager。
@@ -219,6 +226,22 @@ class CallOverlayService : Service() {
     private var rootLayout: LinearLayout? = null
     private var overlayVisible = false
 
+    // ── 长按录音（真桌面语音）─────────────────────────
+    // 录音放在前台服务里做：App 在后台时 WebView 的 JS 被冻结、getUserMedia
+    // 拿不到麦克风，所以只能走原生。录音期间浮窗顶部出现一个透明底麦克风标
+    // （红色=正在录），再点一下浮窗即停止并转写发送；拖动浮窗=取消本次录音。
+    private var voiceRecorder: MediaRecorder? = null
+    private var voiceFile: File? = null
+    private var voiceRecordStartAt = 0L
+    private var voiceUploading = false
+    private var voiceBadge: TextView? = null
+
+    private val voiceClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+
     /** 头像位容器（图片与首字母兜底叠放） */
     private var avatarView: android.widget.FrameLayout? = null
     private var avatarImage: ImageView? = null
@@ -381,6 +404,11 @@ class CallOverlayService : Service() {
     override fun onDestroy() {
         running = false
         if (liveInstance === this) liveInstance = null
+        // 服务销毁时必须放掉麦克风，否则录音器会一直占用设备
+        runCatching { voiceRecorder?.let { runCatching { it.stop() }; runCatching { it.release() } } }
+        voiceRecorder = null
+        runCatching { voiceFile?.delete() }
+        voiceFile = null
         stopTicker()
         stopHeartbeat()
         removeOverlay()
@@ -497,6 +525,25 @@ class CallOverlayService : Service() {
             gravity = Gravity.CENTER
         }
 
+        // 录音麦克风标：透明底，只在录音期间可见。
+        // 放在头像上方，与设计一致；默认 GONE，不占位、不影响日常外观。
+        val badge = TextView(this).apply {
+            text = "🎤"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setTextColor(0xFFFFFFFF.toInt())
+            // 透明底 + 轻微红色光晕表示"正在录"，不用实色块，避免遮挡桌面
+            setBackgroundColor(0x00000000)
+            setShadowLayer(6f, 0f, 0f, 0xFFFF3B30.toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(2) }
+            visibility = View.GONE
+        }
+        voiceBadge = badge
+
+        layout.addView(badge)
         layout.addView(avatarBox)
         layout.addView(name)
         layout.addView(meta)
@@ -529,11 +576,18 @@ class CallOverlayService : Service() {
             private var dragging = false
 
             private var longPressPosted = false
+            // 长按刚触发录音的那一次抬手，不能被当成「说完了」
+            private var suppressUpAfterStart = false
+            // 录音中按下的这一下，抬手时视为「说完了」
+            private var voiceTapArmed = false
+
             private val longPressRunnable = Runnable {
-                // 长按：弹快捷回复条（另开窗口，坑 11）
+                // 长按：直接开始录音（浮窗顶部出现红色麦克风标）。
+                // 抬手不停止录音——用户说完再点一下浮窗才发送。
                 longPressPosted = false
-                dragging = true // 吃掉后续 UP，避免同时触发「回全屏」
-                showReplyBar()
+                suppressUpAfterStart = true
+                dragging = false
+                startVoiceRecording()
             }
 
             // 双击判定：单击必须延后 300ms 才执行，否则双击的第一下会先把
@@ -553,12 +607,20 @@ class CallOverlayService : Service() {
                 }.onFailure { lastError = "startActivity: ${it.message}" }
             }
 
+            private val doubleTapRunnable = Runnable { showReplyBar() }
+
             override fun onTouch(v: View, event: android.view.MotionEvent): Boolean {
                 when (event.action) {
                     android.view.MotionEvent.ACTION_DOWN -> {
                         downX = event.rawX; downY = event.rawY
                         startX = params.x; startY = params.y
                         dragging = false
+                        if (voiceRecorder != null) {
+                            // 录音中：这一下按下就是「我说完了」，抬手时发送
+                            voiceTapArmed = true
+                            return true
+                        }
+                        voiceTapArmed = false
                         longPressPosted = true
                         handler.postDelayed(longPressRunnable, 550)
                         return true
@@ -566,9 +628,18 @@ class CallOverlayService : Service() {
                     android.view.MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - downX
                         val dy = event.rawY - downY
-                        if (!dragging && (kotlin.math.abs(dx) > dp(4) || kotlin.math.abs(dy) > dp(4))) {
+                        val moved = kotlin.math.abs(dx) > dp(4) || kotlin.math.abs(dy) > dp(4)
+                        if (voiceRecorder != null) {
+                            // 录音中拖动 = 取消本次录音（避免误发）
+                            if (moved && !dragging) {
+                                dragging = true
+                                cancelVoiceRecording()
+                            }
+                            return true
+                        }
+                        if (!dragging && moved) {
                             dragging = true
-                            // 手指一移动就取消长按，避免「想拖动却弹出回复条」
+                            // 手指一移动就取消长按，避免「想拖动却开始录音」
                             if (longPressPosted) {
                                 handler.removeCallbacks(longPressRunnable)
                                 longPressPosted = false
@@ -582,6 +653,17 @@ class CallOverlayService : Service() {
                         return true
                     }
                     android.view.MotionEvent.ACTION_UP -> {
+                        // 长按刚触发录音的那次抬手：录音继续，不当作发送
+                        if (suppressUpAfterStart) {
+                            suppressUpAfterStart = false
+                            return true
+                        }
+                        if (voiceRecorder != null) {
+                            val shouldSend = voiceTapArmed && !dragging
+                            voiceTapArmed = false
+                            if (shouldSend) stopVoiceAndSend()
+                            return true
+                        }
                         if (longPressPosted) {
                             handler.removeCallbacks(longPressRunnable)
                             longPressPosted = false
@@ -589,13 +671,13 @@ class CallOverlayService : Service() {
                         if (!dragging) {
                             val now = System.currentTimeMillis()
                             if (now - lastTapAt < 300) {
-                                // 双击：唤出语音回复面板，全程留在桌面
+                                // 双击：唤出打字回复框，全程留在桌面
                                 lastTapAt = 0L
                                 if (singleTapPosted) {
                                     handler.removeCallbacks(singleTapRunnable)
                                     singleTapPosted = false
                                 }
-                                showVoiceBar()
+                                handler.postDelayed(doubleTapRunnable, 60)
                             } else {
                                 // 第一下：先别急着回 App，等 300ms 看有没有第二下
                                 lastTapAt = now
@@ -783,12 +865,195 @@ class CallOverlayService : Service() {
         }.onFailure { lastError = "showReplyBar: ${it.javaClass.simpleName}: ${it.message}" }
     }
 
+    // ── 长按录音：开始 / 发送 / 取消 ───────────────────
+
     /**
-     * 语音回复面板（双击浮窗触发）。
-     *
-     * 录音必须在原生做：App 在后台时 WebView 的 JS 被系统冻结、getUserMedia
-     * 拿不到麦克风，所以网页插件那套在桌面用不了。这里拉起 VoiceReplyActivity，
-     * 由它用 MediaRecorder 录音并直传 STT，转出的文字仍走 reply 事件回网页。
+     * 长按浮窗触发：立刻开始录音（用户不必再按麦克风标）。
+     * 浮窗顶部显示红色麦克风标；抬手不停止，说完再点一下浮窗才发送。
+     */
+    private fun startVoiceRecording() {
+        if (voiceRecorder != null || voiceUploading) return
+
+        val config = VoiceSttConfig.load(this)
+        if (config.apiKey.isEmpty()) {
+            // 没配 Key 时引导到配置面板，而不是静默失败
+            lastError = "语音未配置：缺少 API Key"
+            voiceBadge?.let {
+                it.text = "⚙"
+                it.visibility = View.VISIBLE
+                it.setTextColor(0xFFFFD60A.toInt())
+            }
+            runCatching {
+                startActivity(
+                    Intent(this, VoiceReplyActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        putExtra(VoiceReplyActivity.EXTRA_CALL_ID, callId)
+                        putExtra(VoiceReplyActivity.EXTRA_NAME, callName)
+                    },
+                )
+            }.onFailure { lastError = "startVoiceRecording: ${it.message}" }
+            return
+        }
+
+        val file = File(cacheDir, "voice_overlay_${System.currentTimeMillis()}.m4a")
+        val mr = try {
+            if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+        } catch (e: Throwable) {
+            showVoiceHint("录音器不可用")
+            lastError = "MediaRecorder 构造: ${e.javaClass.simpleName}"
+            return
+        }
+
+        val started = runCatching {
+            mr.setAudioSource(MediaRecorder.AudioSource.MIC)
+            // m4a/AAC：多数 OpenAI 兼容 ASR 对 webm 支持差，m4a 最稳
+            mr.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            mr.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            mr.setAudioSamplingRate(16000)
+            mr.setAudioEncodingBitRate(32000)
+            mr.setOutputFile(file.absolutePath)
+            mr.prepare()
+            mr.start()
+        }
+
+        if (started.isFailure) {
+            val err = started.exceptionOrNull()
+            runCatching { mr.release() }
+            lastError = "录音启动失败: ${err?.javaClass?.simpleName}: ${err?.message}"
+            showVoiceHint("录音启动失败")
+            return
+        }
+
+        voiceRecorder = mr
+        voiceFile = file
+        voiceRecordStartAt = System.currentTimeMillis()
+        updateVoiceBadge(recording = true)
+    }
+
+    /** 说完点一下浮窗：停止录音 → 上传转写 → 派发 reply 交给网页 */
+    private fun stopVoiceAndSend() {
+        val mr = voiceRecorder ?: return
+        voiceRecorder = null
+        val heldMs = System.currentTimeMillis() - voiceRecordStartAt
+
+        val stopped = runCatching { mr.stop() }
+        runCatching { mr.release() }
+
+        if (stopped.isFailure) {
+            voiceFile?.delete()
+            voiceFile = null
+            updateVoiceBadge(recording = false)
+            showVoiceHint("录音失败，请重试")
+            return
+        }
+
+        if (heldMs < 500) {
+            voiceFile?.delete()
+            voiceFile = null
+            updateVoiceBadge(recording = false)
+            showVoiceHint("说话时间太短")
+            return
+        }
+
+        val file = voiceFile
+        voiceFile = null
+        if (file == null || !file.exists() || file.length() <= 0) {
+            updateVoiceBadge(recording = false)
+            showVoiceHint("没有录到声音")
+            return
+        }
+
+        voiceUploading = true
+        voiceBadge?.let {
+            it.text = "…"
+            it.visibility = View.VISIBLE
+            it.setTextColor(0xFF60A5FA.toInt())
+        }
+
+        Thread {
+            val result = uploadVoiceForText(file)
+            file.delete()
+            handler.post {
+                voiceUploading = false
+                updateVoiceBadge(recording = false)
+                result.onSuccess { text ->
+                    showVoiceHint("已发送")
+                    ShellBus.dispatchOverlayEvent(
+                        "reply",
+                        JSONObject().put("text", text).put("callId", callId),
+                    )
+                }.onFailure { err ->
+                    lastError = "语音转写失败: ${err.message}"
+                    showVoiceHint("转写失败")
+                }
+            }
+        }.start()
+    }
+
+    /** 录音中拖动浮窗 = 取消，不发送、不留文件 */
+    private fun cancelVoiceRecording() {
+        val mr = voiceRecorder ?: return
+        voiceRecorder = null
+        runCatching { mr.stop() }
+        runCatching { mr.release() }
+        voiceFile?.delete()
+        voiceFile = null
+        updateVoiceBadge(recording = false)
+        showVoiceHint("已取消")
+    }
+
+    private fun updateVoiceBadge(recording: Boolean) {
+        val badge = voiceBadge ?: return
+        if (recording) {
+            badge.text = "🎤"
+            badge.setTextColor(0xFFFF3B30.toInt())
+            badge.visibility = View.VISIBLE
+        } else {
+            badge.visibility = View.GONE
+        }
+    }
+
+    /** 浮窗底部状态行临时显示一句提示（不弹 Toast，避免遮挡桌面） */
+    private fun showVoiceHint(text: String) {
+        val view = metaView ?: return
+        view.text = text
+        handler.postDelayed({ runCatching { refreshElapsedText() } }, 1600)
+    }
+
+    /** 上传到 OpenAI 兼容 /audio/transcriptions，返回识别文本 */
+    private fun uploadVoiceForText(file: File): Result<String> = runCatching {
+        val config = VoiceSttConfig.load(this)
+        val bodyBuilder = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("model", config.model)
+            .addFormDataPart("file", "speech.m4a", file.asRequestBody("audio/m4a".toMediaType()))
+        if (config.language.isNotEmpty() && !config.language.equals("auto", true)) {
+            bodyBuilder.addFormDataPart("language", config.language)
+        }
+
+        val request = Request.Builder()
+            .url("${config.baseUrl}/audio/transcriptions")
+            .header("Authorization", "Bearer ${config.apiKey}")
+            .post(bodyBuilder.build())
+            .build()
+
+        voiceClient.newCall(request).execute().use { response ->
+            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw IllegalStateException("HTTP ${response.code}: ${raw.take(160)}")
+            }
+            val json = runCatching { JSONObject(raw) }.getOrNull()
+            val text = (json?.optString("text").orEmpty()).ifEmpty { raw }.trim()
+            if (text.isEmpty() || text.startsWith("{")) throw IllegalStateException("未识别到内容")
+            text
+        }
+    }
+
+    /**
+     * 语音配置面板（仅在未配置时由长按引导打开）。
+     * 配置填好后主要走浮窗长按录音，这个页面平时不会出现。
      */
     private fun showVoiceBar() {
         runCatching {

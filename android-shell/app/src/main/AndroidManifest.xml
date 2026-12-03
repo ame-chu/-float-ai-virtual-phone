@@ -9,6 +9,9 @@
     <!-- 通话系统浮窗：SYSTEM_ALERT_WINDOW 属特殊权限，声明后还需用户去系统设置手动开启 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- 浮窗长按录音：Android 14+ 前台服务使用麦克风必须单独声明该类型与权限，
+         否则 targetSdk 34 下会直接抛 SecurityException。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
@@ -89,10 +92,11 @@
 
         <!-- 通话系统浮窗：mediaPlayback 类型，播放走媒体通道，
              切后台后不受浮窗可见性影响（坑 5-切后台声音断） -->
+        <!-- microphone 类型供浮窗长按录音使用（Android 14+ 必需） -->
         <service
             android:name=".CallOverlayService"
             android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />
+            android:foregroundServiceType="mediaPlayback|microphone" />
 
         <receiver
             android:name=".BootReceiver"
